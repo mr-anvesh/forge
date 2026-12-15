@@ -7,7 +7,8 @@
 the local Mac. The job must appear once in the usage ledger, the VM must
 disappear, and a clean replacement must be ready for the next job.
 
-This plan starts from a documentation-only repository. All tasks and live
+Phase A provides the local foundation and simulated heartbeat. See the
+[setup guide](README.md) for the verification commands. Live VM and GitHub
 compatibility checks are pending. [PROJECT.md](PROJECT.md) defines the
 product decisions. The contracts, migration names and test thresholds below
 are proposed implementation details. Keep the trusted LAN model, two Linux
@@ -179,19 +180,25 @@ Do not automatically replay workflow steps.
 
 ### A · Monorepo and local development
 
-- [ ] Create the directories in PROJECT.md section 11. Pin Go, Rust, and
+- [x] Create the directories in PROJECT.md section 11. Pin Go, Rust, and
   dependency versions. Write a README covering host setup, configuration
   precedence, and test commands.
-- [ ] Add a local PostgreSQL service in `deploy/`, a migration runner,
+- [x] Add a local PostgreSQL service in `deploy/`, a migration runner,
   example configuration, TLS settings, structured logs, and liveness and
   readiness endpoints. Run HTTP, listeners, allocator, outbox and recovery
   workers under one cancellation context. Drain them on shutdown.
-- [ ] Define test doubles for the GitHub adapter, Multipass executable and
+- [x] Define test doubles for the GitHub adapter, Multipass executable and
   clock. Test both implementations of the protocol against shared JSON
   fixtures, including duplicates, unknown fields, stale epochs and bad units.
-- [ ] Run fast checks on independent CI runners. Include Go race tests,
+- [x] Configure fast checks on independent CI runners. Include Go race tests,
   Cargo tests, formatting, linting and migrations on an empty PostgreSQL
   database. Keep live VM and GitHub tests separately opt-in.
+
+**Scope** — HTTP and the agent gateway are active. Lifecycle tests use
+stand-ins for the listener, allocator, outbox and recovery workers. Their
+live implementations arrive with C, E and G. The local checks include
+PostgreSQL and [two server starts](tests/e2e/heartbeat.py). Hosted checks
+still need a GitHub Actions run.
 
 **Exit** — A clean checkout can start the server, exchange a simulated
 heartbeat, restart against the same database, and run local tests without

@@ -77,7 +77,12 @@ func TestSharedContract(t *testing.T) {
 }
 
 func TestRejectInvalidFrame(t *testing.T) {
-	for _, data := range [][]byte{make([]byte, MaxBytes+1), []byte(`{"v":1,"type":"hello","device_id":"node","device_id":"other"}`), []byte(`{"v":1,"Type":"hello","device_id":"node"}`), []byte(`{"v":1,"type":"hello","device_id":"node"}{}`)} {
+	for _, data := range [][]byte{
+		make([]byte, MaxBytes+1),
+		[]byte(`{"v":1,"type":"hello","device_id":"node","device_id":"other"}`),
+		[]byte(`{"v":1,"Type":"hello","device_id":"node"}`),
+		[]byte(`{"v":1,"type":"hello","device_id":"node"}{}`),
+	} {
 		if _, err := Decode(data); err == nil {
 			t.Error("accepted malformed frame")
 		}

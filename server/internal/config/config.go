@@ -13,7 +13,14 @@ type Config struct {
 }
 
 func Load(env func(string) string, migrateOnly bool) (Config, error) {
-	c := Config{Addr: env("FORGE_ADDR"), DatabaseURL: env("FORGE_DATABASE_URL"), Token: env("FORGE_AGENT_TOKEN"), DeviceID: env("FORGE_DEVICE_ID"), Cert: env("FORGE_TLS_CERT"), Key: env("FORGE_TLS_KEY")}
+	c := Config{
+		Addr:        env("FORGE_ADDR"),
+		DatabaseURL: env("FORGE_DATABASE_URL"),
+		Token:       env("FORGE_AGENT_TOKEN"),
+		DeviceID:    env("FORGE_DEVICE_ID"),
+		Cert:        env("FORGE_TLS_CERT"),
+		Key:         env("FORGE_TLS_KEY"),
+	}
 	if c.DatabaseURL == "" {
 		return Config{}, errors.New("set FORGE_DATABASE_URL")
 	}

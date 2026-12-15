@@ -4,6 +4,8 @@
 .cache/
 cli/target/
 server/forge-server
+server/forge-server.exe
+__pycache__/
 **/*.test
 **/coverage.out
 deploy/data/

@@ -98,7 +98,7 @@ func exactFields(data []byte, target any) bool {
 
 func Decode(data []byte) (any, error) {
 	var h Header
-	if len(data) > MaxBytes || json.Unmarshal(data, &h) != nil || h.V != 1 || !identifier.MatchString(h.DeviceID) {
+	if len(data) > MaxBytes || json.Unmarshal(data, &h) != nil || h.V != 1 || !ValidID(h.DeviceID) {
 		return nil, ErrInvalid
 	}
 	var value any
@@ -130,17 +130,23 @@ func Decode(data []byte) (any, error) {
 		}
 	case *Heartbeat:
 		used := int64(m.Preparing) + int64(m.Ready) + int64(m.Claimed) + int64(m.Retiring)
-		if m.SessionEpoch < 1 || m.Seq < 1 || !validArch(m.Arch) || !identifier.MatchString(m.Template) || !identifier.MatchString(m.Driver) || min(m.Preparing, m.Ready, m.Claimed, m.Retiring) < 0 || used > int64(m.Capacity) {
+		if m.SessionEpoch < 1 || m.Seq < 1 || !validArch(m.Arch) ||
+			!ValidID(m.Template) || !ValidID(m.Driver) ||
+			min(m.Preparing, m.Ready, m.Claimed, m.Retiring) < 0 || used > int64(m.Capacity) {
 			return nil, ErrInvalid
 		}
 	case *Offer:
 		exp, e1 := time.Parse(timeFormat, m.OfferExpiresAt)
 		limit, e2 := time.Parse(timeFormat, m.HardDeadline)
-		if e1 != nil || e2 != nil || len(m.HardDeadline) != 20 || len(m.OfferExpiresAt) != 20 || !exp.Before(limit) || !validArch(m.Arch) || m.Slot < 0 || min(m.SessionEpoch, m.LeaderEpoch, m.Generation, m.VCPU, m.MemoryMiB, m.DiskGiB) < 1 || m.MaxMicrocredits < 1 || m.MaxMicrocredits > 1<<53-1 {
+		if e1 != nil || e2 != nil || len(m.HardDeadline) != 20 ||
+			len(m.OfferExpiresAt) != 20 || !exp.Before(limit) ||
+			!validArch(m.Arch) || m.Slot < 0 ||
+			min(m.SessionEpoch, m.LeaderEpoch, m.Generation, m.VCPU, m.MemoryMiB, m.DiskGiB) < 1 ||
+			m.MaxMicrocredits < 1 || m.MaxMicrocredits > 1<<53-1 {
 			return nil, ErrInvalid
 		}
 		for _, id := range []string{m.Template, m.CommandID, m.LeaseID, m.QuoteID} {
-			if !identifier.MatchString(id) {
+			if !ValidID(id) {
 				return nil, ErrInvalid
 			}
 		}

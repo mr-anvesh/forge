@@ -17,6 +17,18 @@
       "message": {"v":1,"type":"welcome","device_id":"node-04","session_epoch":12}
     },
     {
+      "name": "extra field on hello",
+      "result": "invalid",
+      "schema_valid": false,
+      "message": {"v":1,"type":"hello","device_id":"node-04","extra":true}
+    },
+    {
+      "name": "unknown message kind",
+      "result": "invalid",
+      "schema_valid": false,
+      "message": {"v":1,"type":"execute","device_id":"node-04"}
+    },
+    {
       "name": "ack",
       "result": "accept",
       "schema_valid": true,

@@ -65,7 +65,10 @@ func TestPostgres(t *testing.T) {
 	if err != nil || epoch != 1 {
 		t.Fatal(epoch, err)
 	}
-	heartbeat := protocol.Heartbeat{Ack: protocol.Ack{Welcome: protocol.Welcome{Header: protocol.Header{V: 1, DeviceID: "node", Type: "heartbeat"}, SessionEpoch: epoch}, Seq: 1}, Arch: "arm64", Driver: "fake", Template: "test"}
+	heartbeat := protocol.Heartbeat{Arch: "arm64", Driver: "fake", Template: "test"}
+	heartbeat.Header = protocol.Header{V: 1, DeviceID: "node", Type: "heartbeat"}
+	heartbeat.SessionEpoch = epoch
+	heartbeat.Seq = 1
 	check := func(want error) {
 		t.Helper()
 		if got := sessions.Record(ctx, heartbeat, clock.Now()); !errors.Is(got, want) {

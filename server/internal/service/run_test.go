@@ -47,3 +47,22 @@ func TestFailureDrainsEveryWorker(t *testing.T) {
 		t.Fatalf("only %d workers drained", len(drained))
 	}
 }
+
+func TestShutdownReportsDrainError(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	failure := errors.New("drain timed out")
+	err := Run(ctx, map[string]Worker{
+		"http": func(ctx context.Context) error {
+			cancel()
+			return failure
+		},
+		"recovery": func(ctx context.Context) error {
+			<-ctx.Done()
+			return ctx.Err()
+		},
+	})
+	if !errors.Is(err, failure) || errors.Is(err, context.Canceled) {
+		t.Fatalf("expected only the drain failure, got %v", err)
+	}
+}
