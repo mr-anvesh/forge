@@ -1,0 +1,121 @@
+#cloud-config
+# Forge ubuntu-24.04-r1. This file is embedded in the CLI. No JIT credentials.
+ssh_deletekeys: true
+ssh_genkeytypes: [ed25519, rsa]
+write_files:
+  - path: /usr/local/sbin/forge-provision
+    permissions: '0755'
+    content: |
+      #!/bin/bash
+      set -euo pipefail
+      export DEBIAN_FRONTEND=noninteractive
+      revision=ubuntu-24.04-r1
+      runner_version=2.339.0
+      # https://github.com/actions/runner/releases/tag/v2.339.0
+      case "$(dpkg --print-architecture)" in
+        amd64) arch=x64; checksum=f0838d46be1acab720e7d01fdb60ff7b3b5b6c763c3de9d045aadfcbbb4a1599 ;;
+        arm64) arch=arm64; checksum=e129f0ffb318df105d5bfe077981e1e064fda500be5e9f115574f490d0e21429 ;;
+        *) echo "Unsupported guest architecture" >&2; exit 1 ;;
+      esac
+
+      # cloud-init can run again on a clone. Never reinstall the template on boot.
+      if [[ -f /etc/forge/revision ]]; then
+        test "$(cat /etc/forge/revision)" = "$revision"
+        exit 0
+      fi
+      install -d /etc/forge /etc/apt/keyrings
+      apt-get -o Acquire::Retries=3 update
+      apt-get install -y --no-install-recommends ca-certificates curl git jq unzip zip \
+        build-essential python3 python3-venv nodejs npm golang-go rustc cargo \
+        libatomic1 libicu74 libssl3t64 libkrb5-3 zlib1g
+      curl -fsSL --retry 3 https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+      chmod a+r /etc/apt/keyrings/docker.asc
+      echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable" > /etc/apt/sources.list.d/docker.list
+      apt-get -o Acquire::Retries=3 update
+      apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+      systemctl enable --now docker
+      id runner >/dev/null 2>&1 || useradd --create-home --shell /bin/bash runner
+      usermod -aG docker runner
+      install -d -o runner -g runner /opt/actions-runner
+      archive=$(mktemp)
+      trap 'rm -f "$archive"' EXIT
+      curl -fsSL --retry 3 "https://github.com/actions/runner/releases/download/v$runner_version/actions-runner-linux-$arch-$runner_version.tar.gz" -o "$archive"
+      echo "$checksum  $archive" | sha256sum --check -
+      tar -xzf "$archive" --no-same-owner -C /opt/actions-runner
+      chown -R runner:runner /opt/actions-runner
+      cd /opt/actions-runner
+      test "$(sudo -Hu runner ./bin/Runner.Listener --version)" = "$runner_version"
+      sudo -Hu runner docker info >/dev/null
+      # Capture all resolved versions. The base image and distribution packages can change.
+      dpkg-query -W -f='${binary:Package}=${Version}\n' | LC_ALL=C sort > /etc/forge/packages.lock
+      printf '%s\n' "$runner_version" > /etc/forge/runner-version
+      printf '%s\n' "$revision" > /etc/forge/revision
+      apt-get clean
+
+  - path: /usr/local/bin/forge-check
+    permissions: '0755'
+    content: |
+      #!/bin/bash
+      set -euo pipefail
+      cd /opt/actions-runner
+      test "$(id -un)" = runner
+      test -w .
+      test ! -e /home/runner/forge-marker
+      test ! -e .runner
+      test ! -e .credentials
+      test ! -e _work
+      test -z "$(find . -maxdepth 1 -name '.credentials*' -print -quit)"
+      . /etc/os-release
+      test "$ID" = ubuntu
+      test "$VERSION_ID" = 24.04
+      test "$(./bin/Runner.Listener --version)" = "$(cat /etc/forge/runner-version)"
+      dpkg-query -W -f='${binary:Package}=${Version}\n' | LC_ALL=C sort | cmp - /etc/forge/packages.lock
+      for host in github.com api.github.com; do
+        getent ahosts "$host" >/dev/null
+        curl -fsSI --max-time 12 --retry 1 "https://$host/" >/dev/null
+      done
+      docker info >/dev/null
+      versions=$(jq -n \
+        --arg runner "$(cat /etc/forge/runner-version)" \
+        --arg docker "$(docker version --format '{{.Server.Version}}')" \
+        --arg buildx "$(docker buildx version)" --arg compose "$(docker compose version --short)" \
+        --arg git "$(git --version)" --arg node "$(node --version)" --arg npm "$(npm --version)" \
+        --arg python "$(python3 --version)" --arg rust "$(rustc --version)" \
+        --arg cargo "$(cargo --version)" --arg go "$(go version)" --arg cc "$(cc -dumpfullversion)" \
+        '$ARGS.named')
+      jq -n --arg revision "$(cat /etc/forge/revision)" --arg arch "$(uname -m)" \
+        --arg machine "$(cat /etc/machine-id)" \
+        --arg ssh "$(ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | cut -d' ' -f2)" \
+        --arg packages "$(sha256sum /etc/forge/packages.lock | cut -d' ' -f1)" \
+        --argjson cpu "$(nproc)" --argjson memory_kib "$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)" \
+        --argjson disk_bytes "$(lsblk -bndo SIZE,TYPE | awk '$2=="disk" && !found {print $1; found=1}')" \
+        --argjson free_bytes "$(df -B1 --output=avail . | tail -1)" \
+        --argjson versions "$versions" --argjson unix_time "$(date +%s)" '$ARGS.named'
+
+  - path: /usr/local/bin/forge-isolation-test
+    permissions: '0755'
+    content: |
+      #!/bin/bash
+      set -euo pipefail
+      test "$(id -un)" = runner
+      cd /home/runner
+      test ! -e forge-marker
+      test ! -e /opt/actions-runner/_work
+      # Fail on unexpected Docker errors too.
+      volumes=$(docker volume ls --format '{{.Name}}')
+      if grep -Fxq forge-marker <<<"$volumes"; then exit 1; fi
+      images=$(docker image ls --format '{{.Repository}}')
+      if grep -Fxq forge-isolation-test <<<"$images"; then exit 1; fi
+      docker volume create forge-marker >/dev/null
+      mkdir /opt/actions-runner/_work
+      echo isolated > /opt/actions-runner/_work/forge-marker
+      mkdir forge-marker
+      cd forge-marker
+      echo "FROM scratch" > Dockerfile
+      echo "COPY Dockerfile /fixture" >> Dockerfile
+      docker build --network=none -t forge-isolation-test . >&2
+      docker image inspect forge-isolation-test >/dev/null
+      echo passed
+
+runcmd:
+  - [/usr/local/sbin/forge-provision]

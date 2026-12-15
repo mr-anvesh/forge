@@ -2,9 +2,14 @@
 
 Forge will pool trusted machines on a personal network into a shared set of self-hosted GitHub Actions runners (`forge-linux-x64` and `forge-linux-arm64`). A Go server coordinates capacity and presence, while a Rust agent will manage disposable Ubuntu VMs via Multipass.
 
-**Phase A** supports a local Go server, PostgreSQL migrations, health checks
-and an authenticated heartbeat from a Rust simulator. No GitHub installation,
-VM, or live workflow is involved. Start with the [quick start](#quick-start).
+The local Go server supports PostgreSQL migrations, health checks and an
+authenticated heartbeat from a Rust simulator. Start with the
+[quick start](#quick-start). No GitHub installation or VM is required.
+
+**Phase B** adds a Multipass adapter, an Ubuntu template and an opt-in
+[two-VM qualification procedure](images/ubuntu/README.md). The lifecycle
+has offline tests. Live host compatibility is still pending. The CLI does
+not register a GitHub runner or start a warm pool at this stage.
 
 - [PROJECT.md](PROJECT.md) — Architecture proposal
 - [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) — Build order, component contracts, and acceptance tests
@@ -17,12 +22,12 @@ VM, or live workflow is involved. Start with the [quick start](#quick-start).
 │   └── crates/
 │       ├── agent/        # Protocol v1 frame encoding/decoding and validation
 │       ├── benchmark/    # Host benchmarking crate (placeholder)
-│       ├── forge/        # CLI binary (`forge simulate-heartbeat`)
-│       └── runtime/      # Multipass command boundary (`forge-runtime`)
+│       ├── forge/        # Heartbeat simulator, doctor and VM commands
+│       └── runtime/      # Multipass adapter, qualification and SQLite journal
 ├── deploy/               # Local Docker Compose & environment template
-├── images/ubuntu/        # Ubuntu guest asset notes (Phase B+)
+├── images/ubuntu/        # Ubuntu 24.04 cloud-init recipe and qualification guide
 ├── protocol/v1/          # Agent WebSocket JSON Schema, spec, and test fixtures
-├── tests/e2e/            # Cross-language restart test
+├── tests/e2e/            # Cross-language restart test and offline guest checks
 └── server/               # Go server (Go 1.27.1)
     ├── cmd/forge-server/ # Entry point (`start` and `migrate`)
     ├── internal/         # Config, devices gateway, protocol, store, web, service
@@ -36,6 +41,7 @@ VM, or live workflow is involved. Start with the [quick start](#quick-start).
 - **PostgreSQL** 18, either a dedicated local database or the included
   Docker Compose service (`postgres:18.6-alpine`)
 - **Python** 3.10+ for the restart test, using only the standard library
+- **Ruby** and **Bash** for the offline Ubuntu recipe check
 
 Use Rustup from `cli/` to pick up the pinned toolchain with rustfmt and
 Clippy. On macOS, install the Xcode Command Line Tools. On Linux, install a C
@@ -150,6 +156,7 @@ The WebSocket shutdown test opens a temporary loopback listener.
 (cd cli && cargo fetch --locked)
 (cd server && test -z "$(gofmt -l .)" && GOPROXY=off go vet ./... && GOPROXY=off go test -race ./...)
 (cd cli && cargo fmt --all --check && cargo clippy --offline --workspace --locked --all-targets -- -D warnings && cargo test --offline --workspace --locked)
+ruby tests/e2e/ubuntu_recipe.rb
 ```
 
 For the database and cross-language tests, build the binaries first. In a

@@ -604,8 +604,9 @@ shrink, stop accepting new jobs and retire excess idle clones first.
 
 ### Agent commands
 
-Illustrative lifecycle on an ARM64 node using the pinned CLI. The cloud-init
-recipe and bootstrap are planned Forge assets. In the agent, pass arguments
+The [Phase B qualification guide](images/ubuntu/README.md) covers the
+versioned cloud-init recipe and current opt-in CLI. The following commands
+illustrate the underlying lifecycle on ARM64. In the agent, pass arguments
 directly to the executable, use JSON for state, and impose a deadline on
 each command.
 

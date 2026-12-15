@@ -6,5 +6,6 @@ publish.workspace = true
 
 [dependencies]
 forge-agent = { path = "../agent" }
+forge-runtime = { path = "../runtime" }
 serde_json.workspace = true
 tungstenite.workspace = true

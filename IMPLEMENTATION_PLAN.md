@@ -206,19 +206,25 @@ a GitHub installation or hypervisor.
 
 ### B · Prove the Ubuntu VM lifecycle
 
+**Status** — Adapter and offline tests implemented. [The qualification
+guide](images/ubuntu/README.md) describes the opt-in live runs. No host
+or driver has passed the live exit criteria yet. The Rust tests simulate
+Multipass and use a real SQLite journal. The recipe check uses stubbed Docker.
+
 - [ ] Start with [Multipass 1.17.2](https://github.com/canonical/multipass/releases/tag/v1.17.2).
   Record client and daemon versions, driver and privileges. Test macOS QEMU,
   Linux QEMU/KVM, and Windows HCS separately. Never change a host's global
   driver automatically. Use the [agent commands](PROJECT.md#agent-commands).
-- [ ] Build `images/ubuntu/runner.yaml` and a versioned provisioner for
+- [x] Build `images/ubuntu/runner.yaml` and a versioned provisioner for
   Ubuntu 24.04. Install a non-root runner account, checksummed x64 or ARM64
-  runner, Git, common toolchains, Docker Engine, Buildx and Compose. Publish
-  exact versions. Verify Docker access as the runner account.
+  runner, Git, common toolchains, Docker Engine, Buildx and Compose.
+- [ ] Collect the exact tool versions from a live report and verify Docker
+  access as the runner account.
 - [ ] Prepare the stopped base outside job leases. Ensure clones get unique
   machine and SSH identities. Keep credentials, job workspaces, runner
   registrations and host mounts out of the base. Retain the previous
   revision until the replacement passes its smoke test.
-- [ ] Implement the Rust adapter with argument arrays, bounded output,
+- [x] Implement the Rust adapter with argument arrays, bounded output,
   deadlines, structured inventory parsing and typed errors. Journal the
   intended name before starting a clone. Only [clone a stopped template](https://canonical.com/multipass/docs/latest/reference/command-line-interface/clone/).
   On timeout, inspect by exact name because the daemon may still be working.

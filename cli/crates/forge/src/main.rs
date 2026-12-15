@@ -1,8 +1,10 @@
 use forge_agent::{Arch, Body, Frame, MAX_BYTES};
+use forge_runtime::multipass::{self, Local, Mode};
 use std::{
     env,
     error::Error,
     net::{IpAddr, TcpStream, ToSocketAddrs},
+    path::{Path, PathBuf},
     process::ExitCode,
     time::Duration,
 };
@@ -99,6 +101,25 @@ fn simulate(endpoint: &str, device: String, token: &str) -> Result<()> {
     Ok(())
 }
 
+fn state_dir() -> Result<PathBuf> {
+    if let Some(path) = env::var_os("FORGE_STATE_DIR").filter(|p| !p.is_empty()) {
+        return Ok(path.into());
+    }
+    let home = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    Ok(PathBuf::from(env::var_os(home).ok_or("set FORGE_STATE_DIR")?).join(".forge"))
+}
+
+const HELP: &str = "forge simulate-heartbeat
+forge doctor
+forge vm qualify --live <storage-volume-path> [--fresh]
+forge vm recover --live [--clear-missing <exact-name>]
+
+doctor checks local Multipass access without creating VMs.
+qualify creates two disposable Ubuntu guests. The default also creates
+and retains a stopped template. --fresh tests two independent launches.
+recover removes unfinished, confirmed qualification VMs only.
+--clear-missing acknowledges an absent, unconfirmed creation attempt.";
+
 fn run() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     match args.as_slice() {
@@ -109,13 +130,39 @@ fn run() -> Result<()> {
             let token = env::var("FORGE_AGENT_TOKEN").map_err(|_| "set FORGE_AGENT_TOKEN")?;
             simulate(&endpoint, device, &token)
         }
-        [cmd] if cmd == "--help" || cmd == "-h" => {
+        [cmd] if cmd == "doctor" => {
             println!(
-                "forge simulate-heartbeat\nSend one synthetic heartbeat to FORGE_AGENT_URL using FORGE_AGENT_TOKEN."
+                "{}",
+                serde_json::to_string_pretty(&multipass::doctor(&mut Local)?)?
             );
             Ok(())
         }
-        _ => Err("usage: forge simulate-heartbeat".into()),
+        [vm, cmd, live, volume, rest @ ..]
+            if vm == "vm" && cmd == "qualify" && live == "--live" && !volume.starts_with('-') =>
+        {
+            let mode = match rest {
+                [] => Mode::Clone,
+                [flag] if flag == "--fresh" => Mode::Fresh,
+                _ => return Err(HELP.into()),
+            };
+            let report = multipass::qualify(&mut Local, &state_dir()?, Path::new(volume), mode)?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            Ok(())
+        }
+        [vm, cmd, live, rest @ ..] if vm == "vm" && cmd == "recover" && live == "--live" => {
+            let clear = match rest {
+                [] => None,
+                [flag, name] if flag == "--clear-missing" => Some(name.as_str()),
+                _ => return Err(HELP.into()),
+            };
+            multipass::recover(&mut Local, &state_dir()?, clear)?;
+            Ok(())
+        }
+        [cmd] if cmd == "--help" || cmd == "-h" => {
+            println!("{HELP}");
+            Ok(())
+        }
+        _ => Err(HELP.into()),
     }
 }
 fn main() -> ExitCode {
