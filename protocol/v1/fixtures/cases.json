@@ -1,0 +1,134 @@
+{
+  "now": "2026-12-15T10:00:00Z",
+  "session_epoch": 12,
+  "leader_epoch": 7,
+  "generation": 3,
+  "cases": [
+    {
+      "name": "hello",
+      "result": "accept",
+      "schema_valid": true,
+      "message": {"v":1,"type":"hello","device_id":"node-04"}
+    },
+    {
+      "name": "welcome",
+      "result": "accept",
+      "schema_valid": true,
+      "message": {"v":1,"type":"welcome","device_id":"node-04","session_epoch":12}
+    },
+    {
+      "name": "ack",
+      "result": "accept",
+      "schema_valid": true,
+      "message": {"v":1,"type":"ack","device_id":"node-04","session_epoch":12,"seq":1}
+    },
+    {
+      "name": "heartbeat",
+      "result": "accept",
+      "schema_valid": true,
+      "message": {"v":1,"type":"heartbeat","device_id":"node-04","session_epoch":12,"seq":1,"arch":"arm64","template":"ubuntu-24.04-arm64-r1","driver":"qemu","capacity":2,"ready":1,"claimed":0,"retiring":0,"preparing":0}
+    },
+    {
+      "name": "duplicate heartbeat",
+      "result": "duplicate",
+      "schema_valid": true,
+      "message": {"v":1,"type":"heartbeat","device_id":"node-04","session_epoch":12,"seq":1,"arch":"arm64","template":"ubuntu-24.04-arm64-r1","driver":"qemu","capacity":2,"ready":1,"claimed":0,"retiring":0,"preparing":0}
+    },
+    {
+      "name": "stale session",
+      "result": "stale",
+      "schema_valid": true,
+      "message": {"v":1,"type":"heartbeat","device_id":"node-04","session_epoch":11,"seq":1,"arch":"arm64","template":"ubuntu-24.04-arm64-r1","driver":"qemu","capacity":2,"ready":1,"claimed":0,"retiring":0,"preparing":0}
+    },
+    {
+      "name": "wrong version",
+      "result": "invalid",
+      "schema_valid": false,
+      "message": {"v":2,"type":"hello","device_id":"node-04"}
+    },
+    {
+      "name": "unexpected field",
+      "result": "invalid",
+      "schema_valid": false,
+      "message": {"v":1,"type":"heartbeat","device_id":"node-04","session_epoch":12,"seq":1,"arch":"arm64","template":"ubuntu-24.04-arm64-r1","driver":"qemu","capacity":2,"ready":1,"claimed":0,"retiring":0,"preparing":0,"gpu":1}
+    },
+    {
+      "name": "missing state",
+      "result": "invalid",
+      "schema_valid": false,
+      "message": {"v":1,"type":"heartbeat","device_id":"node-04","session_epoch":12,"seq":1,"arch":"arm64","template":"ubuntu-24.04-arm64-r1","driver":"qemu","capacity":2,"claimed":0,"retiring":0,"preparing":0}
+    },
+    {
+      "name": "invalid architecture",
+      "result": "invalid",
+      "schema_valid": false,
+      "message": {"v":1,"type":"heartbeat","device_id":"node-04","session_epoch":12,"seq":1,"arch":"aarch64","template":"ubuntu-24.04-arm64-r1","driver":"qemu","capacity":2,"ready":1,"claimed":0,"retiring":0,"preparing":0}
+    },
+    {
+      "name": "negative counter",
+      "result": "invalid",
+      "schema_valid": false,
+      "message": {"v":1,"type":"heartbeat","device_id":"node-04","session_epoch":12,"seq":1,"arch":"arm64","template":"ubuntu-24.04-arm64-r1","driver":"qemu","capacity":2,"ready":-1,"claimed":0,"retiring":0,"preparing":0}
+    },
+    {
+      "name": "over capacity",
+      "result": "invalid",
+      "schema_valid": true,
+      "message": {"v":1,"type":"heartbeat","device_id":"node-04","session_epoch":12,"seq":1,"arch":"arm64","template":"ubuntu-24.04-arm64-r1","driver":"qemu","capacity":2,"ready":1,"claimed":2,"retiring":0,"preparing":0}
+    },
+    {
+      "name": "offer",
+      "result": "accept",
+      "schema_valid": true,
+      "message": {"v":1,"type":"offer","device_id":"node-04","session_epoch":12,"command_id":"cmd-019","leader_epoch":7,"slot":1,"lease_id":"lease-241","generation":3,"arch":"arm64","template":"ubuntu-24.04-arm64-r1","vcpu":2,"memory_mib":4096,"disk_gib":40,"offer_expires_at":"2026-12-15T10:01:30Z","hard_deadline":"2026-12-15T10:31:30Z","quote_id":"quote-241","max_microcredits":60000000}
+    },
+    {
+      "name": "duplicate offer",
+      "result": "duplicate",
+      "schema_valid": true,
+      "message": {"v":1,"type":"offer","device_id":"node-04","session_epoch":12,"command_id":"cmd-019","leader_epoch":7,"slot":1,"lease_id":"lease-241","generation":3,"arch":"arm64","template":"ubuntu-24.04-arm64-r1","vcpu":2,"memory_mib":4096,"disk_gib":40,"offer_expires_at":"2026-12-15T10:01:30Z","hard_deadline":"2026-12-15T10:31:30Z","quote_id":"quote-241","max_microcredits":60000000}
+    },
+    {
+      "name": "stale leader",
+      "result": "stale",
+      "schema_valid": true,
+      "message": {"v":1,"type":"offer","device_id":"node-04","session_epoch":12,"command_id":"cmd-020","leader_epoch":6,"slot":1,"lease_id":"lease-241","generation":3,"arch":"arm64","template":"ubuntu-24.04-arm64-r1","vcpu":2,"memory_mib":4096,"disk_gib":40,"offer_expires_at":"2026-12-15T10:01:30Z","hard_deadline":"2026-12-15T10:31:30Z","quote_id":"quote-241","max_microcredits":60000000}
+    },
+    {
+      "name": "stale generation",
+      "result": "stale",
+      "schema_valid": true,
+      "message": {"v":1,"type":"offer","device_id":"node-04","session_epoch":12,"command_id":"cmd-021","leader_epoch":7,"slot":1,"lease_id":"lease-241","generation":2,"arch":"arm64","template":"ubuntu-24.04-arm64-r1","vcpu":2,"memory_mib":4096,"disk_gib":40,"offer_expires_at":"2026-12-15T10:01:30Z","hard_deadline":"2026-12-15T10:31:30Z","quote_id":"quote-241","max_microcredits":60000000}
+    },
+    {
+      "name": "wrong units",
+      "result": "invalid",
+      "schema_valid": false,
+      "message": {"v":1,"type":"offer","device_id":"node-04","session_epoch":12,"command_id":"cmd-019","leader_epoch":7,"slot":1,"lease_id":"lease-241","generation":3,"arch":"arm64","template":"ubuntu-24.04-arm64-r1","vcpu":2,"disk_gib":40,"offer_expires_at":"2026-12-15T10:01:30Z","hard_deadline":"2026-12-15T10:31:30Z","quote_id":"quote-241","max_microcredits":60000000,"memory_gib":4}
+    },
+    {
+      "name": "string units",
+      "result": "invalid",
+      "schema_valid": false,
+      "message": {"v":1,"type":"offer","device_id":"node-04","session_epoch":12,"command_id":"cmd-019","leader_epoch":7,"slot":1,"lease_id":"lease-241","generation":3,"arch":"arm64","template":"ubuntu-24.04-arm64-r1","vcpu":2,"memory_mib":"4GiB","disk_gib":40,"offer_expires_at":"2026-12-15T10:01:30Z","hard_deadline":"2026-12-15T10:31:30Z","quote_id":"quote-241","max_microcredits":60000000}
+    },
+    {
+      "name": "expired offer",
+      "result": "expired",
+      "schema_valid": true,
+      "message": {"v":1,"type":"offer","device_id":"node-04","session_epoch":12,"command_id":"cmd-019","leader_epoch":7,"slot":1,"lease_id":"lease-241","generation":3,"arch":"arm64","template":"ubuntu-24.04-arm64-r1","vcpu":2,"memory_mib":4096,"disk_gib":40,"offer_expires_at":"2026-12-15T09:59:00Z","hard_deadline":"2026-12-15T10:31:30Z","quote_id":"quote-241","max_microcredits":60000000}
+    },
+    {
+      "name": "deadline order",
+      "result": "invalid",
+      "schema_valid": true,
+      "message": {"v":1,"type":"offer","device_id":"node-04","session_epoch":12,"command_id":"cmd-019","leader_epoch":7,"slot":1,"lease_id":"lease-241","generation":3,"arch":"arm64","template":"ubuntu-24.04-arm64-r1","vcpu":2,"memory_mib":4096,"disk_gib":40,"offer_expires_at":"2026-12-15T10:01:30Z","hard_deadline":"2026-12-15T10:01:00Z","quote_id":"quote-241","max_microcredits":60000000}
+    },
+    {
+      "name": "zero cpu",
+      "result": "invalid",
+      "schema_valid": false,
+      "message": {"v":1,"type":"offer","device_id":"node-04","session_epoch":12,"command_id":"cmd-019","leader_epoch":7,"slot":1,"lease_id":"lease-241","generation":3,"arch":"arm64","template":"ubuntu-24.04-arm64-r1","vcpu":0,"memory_mib":4096,"disk_gib":40,"offer_expires_at":"2026-12-15T10:01:30Z","hard_deadline":"2026-12-15T10:31:30Z","quote_id":"quote-241","max_microcredits":60000000}
+    }
+  ]
+}
