@@ -1,4 +1,4 @@
-// Package github is the scale-set boundary. Real sessions arrive in phase C.
+// Package github owns App authentication, REST discovery and scale-set sessions.
 package github
 
 import "context"

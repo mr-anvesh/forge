@@ -67,5 +67,5 @@ jobs:
         env:
           FORGE_TEST_DATABASE_URL: postgres://forge:forge-local@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/forge_test?sslmode=disable
         run: |
-          (cd server && go test -count=1 -race ./internal/store)
+          (cd server && go test -count=1 -race ./internal/store ./internal/github)
           python3 tests/e2e/heartbeat.py

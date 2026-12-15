@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/mr-anvesh/forge/server/internal/config"
 	"github.com/mr-anvesh/forge/server/internal/devices"
+	"github.com/mr-anvesh/forge/server/internal/github"
 	"github.com/mr-anvesh/forge/server/internal/service"
 	"github.com/mr-anvesh/forge/server/internal/store"
 	"github.com/mr-anvesh/forge/server/internal/web"
@@ -64,7 +65,19 @@ func run(ctx context.Context, args []string) error {
 	}
 
 	agent := &devices.Gateway{DeviceID: cfg.DeviceID, Token: cfg.Token, Sessions: store.Presence{DB: pool}, Now: time.Now}
-	return service.Run(ctx, map[string]service.Worker{
-		"http": func(ctx context.Context) error { return web.Serve(ctx, cfg, pool.Ping, agent) },
-	})
+	var modules []web.Register
+	workers := map[string]service.Worker{}
+	if cfg.GitHub != nil {
+		app, err := github.New(*cfg.GitHub, pool)
+		if err != nil {
+			return err
+		}
+		modules = append(modules, app.Register)
+		workers["github"] = app.Run
+		slog.Info("GitHub discovery enabled", "capacity", 0, "webhooks", cfg.GitHub.WebhookSecret != "")
+	}
+	workers["http"] = func(ctx context.Context) error {
+		return web.Serve(ctx, cfg, pool.Ping, agent, modules...)
+	}
+	return service.Run(ctx, workers)
 }

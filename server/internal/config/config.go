@@ -10,6 +10,7 @@ import (
 
 type Config struct {
 	Addr, DatabaseURL, Token, DeviceID, Cert, Key string
+	GitHub                                        *GitHub
 }
 
 func Load(env func(string) string, migrateOnly bool) (Config, error) {
@@ -49,5 +50,6 @@ func Load(env func(string) string, migrateOnly bool) (Config, error) {
 	if c.Cert == "" && !net.ParseIP(host).IsLoopback() {
 		return Config{}, errors.New("TLS required outside numeric loopback")
 	}
-	return c, nil
+	c.GitHub, err = githubConfig(env)
+	return c, err
 }

@@ -11,6 +11,11 @@ authenticated heartbeat from a Rust simulator. Start with the
 has offline tests. Live host compatibility is still pending. The CLI does
 not register a GitHub runner or start a warm pool at this stage.
 
+**Phase C** adds [GitHub App setup and demand discovery](docs/github-discovery.md).
+The default stays offline. When configured, the server can create scale
+sets and display queued jobs. It advertises zero capacity until the agent
+and reservation system can run jobs. Use a disposable test repository.
+
 - [PROJECT.md](PROJECT.md) — Architecture proposal
 - [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) — Build order, component contracts, and acceptance tests
 
@@ -28,7 +33,7 @@ not register a GitHub runner or start a warm pool at this stage.
 ├── images/ubuntu/        # Ubuntu 24.04 cloud-init recipe and qualification guide
 ├── protocol/v1/          # Agent WebSocket JSON Schema, spec, and test fixtures
 ├── tests/e2e/            # Cross-language restart test and offline guest checks
-└── server/               # Go server (Go 1.27.1)
+└── server/               # Go server (Go 1.27.3)
     ├── cmd/forge-server/ # Entry point (`start` and `migrate`)
     ├── internal/         # Config, devices gateway, protocol, store, web, service
     └── migrations/       # PostgreSQL schema migrations
@@ -36,7 +41,7 @@ not register a GitHub runner or start a warm pool at this stage.
 
 ## Prerequisites
 
-- **Go** `1.27.1` (see `.go-version`)
+- **Go** `1.27.3` (see `.go-version`)
 - **Rust** `1.99.1` (see `cli/rust-toolchain.toml`)
 - **PostgreSQL** 18, either a dedicated local database or the included
   Docker Compose service (`postgres:18.6-alpine`)
@@ -143,8 +148,9 @@ check. Add a new numbered file and rebuild instead. `GET /livez` checks
 HTTP availability. `GET /readyz` also checks PostgreSQL and returns 503
 when unavailable. Logs go to stderr as JSON. SIGINT and SIGTERM cancel the
 service context, close agent connections, and drain workers before the
-database pool closes. The HTTP gateway is the first live worker. Listener,
-allocator, outbox and recovery implementations belong to later packages.
+database pool closes. With GitHub enabled the server also supervises REST
+discovery and one scale-set session per active label. The allocator, outbox
+and VM recovery workers belong to later packages.
 
 ## Verification
 
@@ -152,7 +158,7 @@ After fetching dependencies once, the fast suite uses no external services.
 The WebSocket shutdown test opens a temporary loopback listener.
 
 ```sh
-(cd server && go mod download all)
+(cd server && go mod download && go test -run '^$' ./...)
 (cd cli && cargo fetch --locked)
 (cd server && test -z "$(gofmt -l .)" && GOPROXY=off go vet ./... && GOPROXY=off go test -race ./...)
 (cd cli && cargo fmt --all --check && cargo clippy --offline --workspace --locked --all-targets -- -D warnings && cargo test --offline --workspace --locked)
@@ -167,7 +173,7 @@ retains its two synthetic sessions so you can inspect them.
 
 ```sh
 export FORGE_TEST_DATABASE_URL="$FORGE_DATABASE_URL"
-(cd server && go test -race -count=1 ./internal/store)
+(cd server && go test -race -count=1 ./internal/store ./internal/github)
 python3 tests/e2e/heartbeat.py
 ```
 

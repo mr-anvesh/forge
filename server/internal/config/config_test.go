@@ -28,3 +28,28 @@ func TestLoad(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+func TestGitHubOptional(t *testing.T) {
+	values := map[string]string{"FORGE_AGENT_TOKEN": "valid-local-token", "FORGE_DATABASE_URL": "local"}
+	env := func(k string) string { return values[k] }
+	if c, err := Load(env, false); err != nil || c.GitHub != nil {
+		t.Fatal("default must remain offline", err)
+	}
+	values["FORGE_GITHUB_CLIENT_ID"] = "app"
+	if _, err := Load(env, false); err == nil {
+		t.Fatal("partial settings accepted")
+	}
+	values["FORGE_GITHUB_CLIENT_SECRET"] = "secret"
+	values["FORGE_GITHUB_OPERATOR_ID"] = "43"
+	values["FORGE_GITHUB_KEY_FILE"] = "private.pem"
+	for _, base := range []string{"http://forge.test", "https://host/path", "https://secret@host", "https://host/?code=secret"} {
+		values["FORGE_BASE_URL"] = base
+		if _, err := Load(env, false); err == nil {
+			t.Fatal("accepted", base)
+		}
+	}
+	values["FORGE_BASE_URL"] = "http://127.0.0.1:8080/"
+	if c, err := Load(env, false); err != nil || c.GitHub.OperatorID != 43 || c.GitHub.BaseURL != "http://127.0.0.1:8080" {
+		t.Fatal(err)
+	}
+}

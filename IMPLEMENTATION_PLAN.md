@@ -243,32 +243,41 @@ into the same pool. Keep a failing host offline.
 
 ### C · GitHub integration and demand discovery
 
-- [ ] Implement GitHub App setup with sign-in, repository selection and
-  architecture enablement. Validate repository Administration write, Metadata
-  read and Actions read in a test installation. Check label conflicts, persist
+**Status** — [GitHub discovery](docs/github-discovery.md) is implemented
+and tested against simulated GitHub endpoints and sessions with PostgreSQL.
+It is disabled by default. Configured servers advertise zero capacity.
+The single-slot allocator and acquisition path are exercised in tests only.
+No live runner provisioning, JIT delivery or credit holds are active.
+
+- [x] Implement GitHub App setup with sign-in, repository selection and
+  architecture enablement. Check label conflicts, persist
   installation IDs and keep App keys server-side.
-- [ ] Evaluate and pin [actions/scaleset v0.5.0](https://github.com/actions/scaleset/releases/tag/v0.5.0)
+- [x] Evaluate and pin [actions/scaleset v0.5.0](https://github.com/actions/scaleset/releases/tag/v0.5.0)
   behind the adapter. Exercise session creation, capacity changes, idle
   polls, reconnect and duplicate delivery. Create one repository-scoped set
   per enabled architecture. Reconcile stored IDs at startup. Never take over
   a similarly named set belonging to another owner.
-- [ ] Start with outbound polling. Implement bounded REST scans of recent
+- [x] Start with outbound polling. Implement bounded REST scans of recent
   queued and running workflow runs and their jobs with pagination, overlap,
   rate-limit backoff and attempt tracking. Test what a listener sees at zero
   advertised capacity. Rotate free discovery capacity among eligible sets
   when needed. A slot can back at most one outstanding grant across sets.
   Resolve the previous poll and acquisition before rotating the grant.
-- [ ] Implement the [listener callback](https://github.com/actions/scaleset/blob/v0.5.0/listener/listener.go).
+- [x] Implement the [listener callback](https://github.com/actions/scaleset/blob/v0.5.0/listener/listener.go).
   Persist request IDs and acquisition intent before external calls.
   Acquire only approved requests within reserved capacity. Record returned
   IDs and subsequent statistics. Handle nil polls and initial statistics.
   Return success only after durable processing. Never hold the listener
   open for a VM boot. Reconcile an uncertain acquisition before retrying.
-- [ ] Optionally ingest signed events at `POST /github/webhooks`. Validate
+- [x] Optionally ingest signed events at `POST /github/webhooks`. Validate
   the original body, deduplicate delivery IDs, acknowledge after commit and
   let REST repair missed events. Exercise repository removal and suspension.
   If scale sets prove unusable, evaluate the REST JIT/webhook adapter from
   PROJECT.md section 3 separately. Never run both against the same label.
+- [ ] Verify Administration write, Metadata read and Actions read against a
+  disposable GitHub installation. Confirm both remote labels, actual
+  zero-capacity listener behavior, REST recovery, cancellation, access
+  removal and reconnect with webhooks disabled.
 
 **Exit** — With webhooks disabled, discover a newly queued job from zero
 capacity. Use a single test grant and a simulated reservation store to

@@ -13,7 +13,9 @@ import (
 	"github.com/mr-anvesh/forge/server/internal/devices"
 )
 
-func Routes(ping func(context.Context) error, agent http.Handler) http.Handler {
+type Register func(*http.ServeMux)
+
+func Routes(ping func(context.Context) error, agent http.Handler, modules ...Register) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -28,23 +30,26 @@ func Routes(ping func(context.Context) error, agent http.Handler) http.Handler {
 		w.WriteHeader(http.StatusOK)
 	})
 	mux.Handle("GET /v1/agent", agent)
+	for _, register := range modules {
+		register(mux)
+	}
 	return mux
 }
 
-func Serve(ctx context.Context, cfg config.Config, ping func(context.Context) error, agent *devices.Gateway) error {
+func Serve(ctx context.Context, cfg config.Config, ping func(context.Context) error, agent *devices.Gateway, modules ...Register) error {
 	listener, err := net.Listen("tcp", cfg.Addr)
 	if err != nil {
 		return err
 	}
 	defer listener.Close()
-	return ServeListener(ctx, listener, cfg, ping, agent)
+	return ServeListener(ctx, listener, cfg, ping, agent, modules...)
 }
 
-func ServeListener(ctx context.Context, listener net.Listener, cfg config.Config, ping func(context.Context) error, agent *devices.Gateway) error {
+func ServeListener(ctx context.Context, listener net.Listener, cfg config.Config, ping func(context.Context) error, agent *devices.Gateway, modules ...Register) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	srv := &http.Server{
-		Handler:           Routes(ping, agent),
+		Handler:           Routes(ping, agent, modules...),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       60 * time.Second,
 		BaseContext:       func(net.Listener) context.Context { return ctx },

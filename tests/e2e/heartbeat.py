@@ -93,7 +93,8 @@ def main():
     if not database:
         raise SystemExit("set FORGE_TEST_DATABASE_URL to a disposable PostgreSQL database")
     env = dict(
-        os.environ,
+        {key: value for key, value in os.environ.items()
+         if not key.startswith("FORGE_GITHUB_") and key != "FORGE_BASE_URL"},
         FORGE_DATABASE_URL=database,
         FORGE_ADDR="127.0.0.1:0",
         FORGE_DEVICE_ID="smoke-" + secrets.token_hex(8),

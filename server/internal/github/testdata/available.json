@@ -1,0 +1,9 @@
+{
+  "MessageID": 7,
+  "Statistics": {"totalAvailableJobs": 1, "totalAssignedJobs": 0},
+  "JobAvailableMessages": [{
+    "messageType": "JobAvailable", "runnerRequestId": 901,
+    "jobId": "a5c1b145-a771-4f1a-9f18-21c1f2ebdeb5", "workflowRunId": 3001,
+    "ownerName": "test", "repositoryName": "demo", "requestLabels": ["forge-linux-arm64"]
+  }]
+}

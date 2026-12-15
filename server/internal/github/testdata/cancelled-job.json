@@ -1,0 +1,8 @@
+{
+  "total_count": 1,
+  "jobs": [{
+    "id": 9007199254741019, "run_id": 3001, "run_attempt": 2,
+    "labels": ["forge-linux-arm64"], "status": "completed",
+    "conclusion": "cancelled", "completed_at": "2026-12-15T10:03:00Z"
+  }]
+}

@@ -17,7 +17,7 @@ import (
 
 func TestRoutes(t *testing.T) {
 	handler := Routes(func(context.Context) error { return errors.New("private details") }, &devices.Gateway{Token: "test"})
-	for path, code := range map[string]int{"/livez": 200, "/readyz": 503, "/v1/agent": 401, "/other": 404} {
+	for path, code := range map[string]int{"/livez": 200, "/readyz": 503, "/v1/agent": 401, "/github/": 404, "/github/webhooks": 404, "/other": 404} {
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
 		if rec.Code != code {
