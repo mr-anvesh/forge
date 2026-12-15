@@ -1,0 +1,46 @@
+package config
+
+import (
+	"errors"
+	"net"
+	"strings"
+
+	"github.com/mr-anvesh/forge/server/internal/protocol"
+)
+
+type Config struct {
+	Addr, DatabaseURL, Token, DeviceID, Cert, Key string
+}
+
+func Load(env func(string) string, migrateOnly bool) (Config, error) {
+	c := Config{Addr: env("FORGE_ADDR"), DatabaseURL: env("FORGE_DATABASE_URL"), Token: env("FORGE_AGENT_TOKEN"), DeviceID: env("FORGE_DEVICE_ID"), Cert: env("FORGE_TLS_CERT"), Key: env("FORGE_TLS_KEY")}
+	if c.DatabaseURL == "" {
+		return Config{}, errors.New("set FORGE_DATABASE_URL")
+	}
+	if migrateOnly {
+		return c, nil
+	}
+	if c.Addr == "" {
+		c.Addr = "127.0.0.1:8080"
+	}
+	if c.DeviceID == "" {
+		c.DeviceID = "simulator"
+	}
+	if !protocol.ValidID(c.DeviceID) {
+		return Config{}, errors.New("invalid FORGE_DEVICE_ID")
+	}
+	if len(c.Token) < 16 || strings.ContainsAny(c.Token, " \t\r\n") {
+		return Config{}, errors.New("set FORGE_AGENT_TOKEN to at least 16 characters without whitespace")
+	}
+	host, _, err := net.SplitHostPort(c.Addr)
+	if err != nil {
+		return Config{}, errors.New("FORGE_ADDR must be host:port")
+	}
+	if (c.Cert == "") != (c.Key == "") {
+		return Config{}, errors.New("set both FORGE_TLS_CERT and FORGE_TLS_KEY")
+	}
+	if c.Cert == "" && !net.ParseIP(host).IsLoopback() {
+		return Config{}, errors.New("TLS required outside numeric loopback")
+	}
+	return c, nil
+}
