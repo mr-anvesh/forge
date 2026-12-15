@@ -1,0 +1,16 @@
+// Package github is the scale-set boundary. Real sessions arrive in phase C.
+package github
+
+import "context"
+
+// Demand is a scale set snapshot, never a count of delivered messages.
+type Demand struct {
+	SetID    int64
+	Assigned int
+}
+
+type Adapter interface {
+	Listen(context.Context, func(Demand) error) error
+	Acquire(ctx context.Context, setID int64, requestIDs []int64) ([]int64, error)
+	JIT(ctx context.Context, setID int64, runnerName string) (string, error)
+}
