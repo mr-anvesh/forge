@@ -61,8 +61,10 @@ func database(t *testing.T) *pgxpool.Pool {
 }
 
 type fakeRemote struct {
-	sets []scaleset.RunnerScaleSet
-	next session
+	jit        func(string) (*scaleset.RunnerScaleSetJitRunnerConfig, error)
+	registered *scaleset.RunnerReference
+	sets       []scaleset.RunnerScaleSet
+	next       session
 }
 
 func (f *fakeRemote) ListRunnerScaleSets(context.Context, int) ([]scaleset.RunnerScaleSet, error) {
@@ -74,7 +76,20 @@ func (f *fakeRemote) CreateRunnerScaleSet(_ context.Context, s *scaleset.RunnerS
 	return s, nil
 }
 func (f *fakeRemote) open(context.Context, int) (session, error) { return f.next, nil }
-func (f *fakeRemote) GenerateJitRunnerConfig(context.Context, *scaleset.RunnerScaleSetJitRunnerSetting, int) (*scaleset.RunnerScaleSetJitRunnerConfig, error) {
+func (f *fakeRemote) GetRunnerByName(context.Context, string) (*scaleset.RunnerReference, error) {
+	return f.registered, nil
+}
+func (f *fakeRemote) RemoveRunner(_ context.Context, id int64) error {
+	if f.registered == nil || int64(f.registered.ID) != id {
+		return errConflict
+	}
+	f.registered = nil
+	return nil
+}
+func (f *fakeRemote) GenerateJitRunnerConfig(_ context.Context, settings *scaleset.RunnerScaleSetJitRunnerSetting, _ int) (*scaleset.RunnerScaleSetJitRunnerConfig, error) {
+	if f.jit != nil {
+		return f.jit(settings.Name)
+	}
 	panic("Phase C must not issue JIT credentials")
 }
 

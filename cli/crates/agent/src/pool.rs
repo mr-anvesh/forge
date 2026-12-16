@@ -51,6 +51,8 @@ pub enum Stage {
     Starting,
     Checking,
     Ready,
+    Launching,
+    Running,
     Retiring,
     Quarantined,
 }
@@ -193,7 +195,10 @@ impl Pool {
             match inventory.get(&vm.name).map(String::as_str) {
                 None => return false,
                 _ if vm.stage == Stage::Retiring => {}
-                Some("Running") if vm.stage == Stage::Quarantined => vm.stage = Stage::Retiring,
+                Some("Running") if matches!(vm.stage, Stage::Quarantined | Stage::Launching) => {
+                    vm.stage = Stage::Retiring
+                }
+                Some("Running") if vm.stage == Stage::Running => (),
                 Some("Running") => vm.stage = Stage::Checking,
                 Some("Stopped") => vm.stage = Stage::Retiring,
                 _ => vm.stage = Stage::Quarantined,
@@ -357,6 +362,67 @@ impl Pool {
         }
         self.generations.insert(*slot, *generation);
         Ok(vm.name.clone())
+    }
+
+    // The secret never enters Pool or Journal. Save Launching before any
+    // guest I/O. An interrupted launch can only be retired, never repeated.
+    pub fn begin_launch(
+        &mut self,
+        policy: &Policy<'_>,
+        offer: &Frame,
+        command: &str,
+        name: &str,
+        now: i64,
+    ) -> Option<u64> {
+        if !policy.enabled(self) {
+            return None;
+        }
+        let Body::Offer {
+            slot,
+            command_id,
+            leader_epoch,
+            generation,
+            lease_id,
+            arch,
+            template,
+            ..
+        } = &offer.body
+        else {
+            return None;
+        };
+        let vm = self.slots.get_mut(slot)?;
+        let claim = vm.claim.as_ref()?;
+        if vm.stage != Stage::Ready
+            || !vm.owned
+            || vm.name != name
+            || vm.template != policy.template
+            || command != command_id
+            || command != claim.command_id
+            || *leader_epoch != self.leader
+            || *generation != claim.generation
+            || *lease_id != claim.lease_id
+            || *arch != policy.arch
+            || template != policy.revision
+            || claim.deadline <= now
+        {
+            return None;
+        }
+        vm.stage = Stage::Launching;
+        Some(claim.deadline.abs_diff(now))
+    }
+
+    pub fn runner_status(&mut self, name: &str, active: bool) {
+        if let Some(vm) = self
+            .slots
+            .values_mut()
+            .find(|v| v.name == name && matches!(v.stage, Stage::Launching | Stage::Running))
+        {
+            vm.stage = if active {
+                Stage::Running
+            } else {
+                Stage::Retiring
+            };
+        }
     }
 
     // Always evaluate deadlines and drain policy, even during a slow boot.

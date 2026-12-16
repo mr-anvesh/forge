@@ -1,6 +1,6 @@
 //! The CLI boundary. A timeout only terminates the client. The Multipass
 //! daemon may still be completing the operation, so callers must reconcile.
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
@@ -35,12 +35,26 @@ fn capture(pipe: impl Read) -> io::Result<Vec<u8>> {
 }
 
 fn run(program: &str, args: &[&str], timeout: Duration) -> Result<Vec<u8>> {
+    run_with_input(program, args, timeout, None)
+}
+
+fn run_with_input(
+    program: &str,
+    args: &[&str],
+    timeout: Duration,
+    input: Option<String>,
+) -> Result<Vec<u8>> {
+    let private = input.is_some();
     let op = args.first().copied().unwrap_or(program).to_owned();
     let mut child = Command::new(program)
         .args(args)
         .env_remove("FORGE_AGENT_TOKEN")
         .env_remove("FORGE_DATABASE_URL")
-        .stdin(Stdio::null())
+        .stdin(if private {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -49,6 +63,10 @@ fn run(program: &str, args: &[&str], timeout: Duration) -> Result<Vec<u8>> {
             source,
         })?;
     let deadline = Instant::now() + timeout;
+    let writer = input.map(|secret| {
+        let mut pipe = child.stdin.take().unwrap();
+        thread::spawn(move || pipe.write_all(secret.as_bytes()))
+    });
     let (tx, rx) = mpsc::channel();
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
@@ -76,7 +94,15 @@ fn run(program: &str, args: &[&str], timeout: Duration) -> Result<Vec<u8>> {
             }
             thread::sleep(Duration::from_millis(10));
         };
+        if let Some(writer) = writer {
+            writer
+                .join()
+                .map_err(|_| Error::Check("guest input failed".into()))??;
+        }
         let [stderr, stdout] = streams;
+        if private && !status.success() {
+            return Err(Error::Check("runner bootstrap failed".into()));
+        }
         if !status.success() {
             return Err(Error::Command {
                 op,
@@ -97,9 +123,87 @@ fn run(program: &str, args: &[&str], timeout: Duration) -> Result<Vec<u8>> {
     result
 }
 
+impl super::Runtime<Local> {
+    pub fn launch(&mut self, name: &str, config: String, remaining: u64) -> Result<()> {
+        if remaining == 0
+            || config.is_empty()
+            || !config
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"+/=".contains(&c))
+        {
+            return Err(Error::Check("invalid runner input".into()));
+        }
+        run_with_input(
+            "multipass",
+            &[
+                "exec",
+                "--no-map-working-directory",
+                name,
+                "--",
+                "sudo",
+                "-n",
+                "/bin/bash",
+                "-c",
+                include_str!("launch.sh"),
+                "forge-launch",
+                &remaining.to_string(),
+            ],
+            super::NORMAL,
+            Some(config),
+        )?;
+        Ok(())
+    }
+    pub fn runner_active(&mut self, name: &str) -> Result<bool> {
+        let status = self.cmd.invoke(
+            &[
+                "exec",
+                "--no-map-working-directory",
+                name,
+                "--",
+                "systemctl",
+                "show",
+                "-p",
+                "ActiveState",
+                "--value",
+                "forge-runner.service",
+            ],
+            super::NORMAL,
+        )?;
+        match status.trim_ascii() {
+            b"active" | b"activating" => Ok(true),
+            b"inactive" | b"failed" | b"deactivating" => Ok(false),
+            _ => Err(Error::Check("unknown runner state".into())),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn bootstrap_input_is_private() {
+        let secret = "synthetic-private-data";
+        let err = run_with_input(
+            "/bin/sh",
+            &["-c", "cat >&2; exit 9"],
+            Duration::from_secs(2),
+            Some(secret.into()),
+        )
+        .unwrap_err();
+        assert!(!format!("{err:?}").contains(secret));
+        assert_eq!(
+            run_with_input("/bin/cat", &[], Duration::from_secs(2), Some(secret.into())).unwrap(),
+            secret.as_bytes()
+        );
+        assert!(
+            Command::new("/bin/bash")
+                .args(["-n", "-c", include_str!("launch.sh")])
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
     #[test]
     fn bounded_capture() {
         assert_eq!(

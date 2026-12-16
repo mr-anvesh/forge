@@ -68,3 +68,23 @@ func TestGitHubOptional(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestPilotRequiresExplicitScope(t *testing.T) {
+	values := map[string]string{"FORGE_DATABASE_URL": "local", "FORGE_AGENT_TOKEN": "local-simulator-test",
+		"FORGE_PILOT_DEVICE_ID": "node-test", "FORGE_PILOT_SET_ID": "42", "FORGE_OPERATOR_TOKEN": "local-test-operator-credential",
+		"FORGE_GITHUB_CLIENT_ID": "id", "FORGE_GITHUB_CLIENT_SECRET": "secret", "FORGE_GITHUB_OPERATOR_ID": "45",
+		"FORGE_GITHUB_KEY_FILE": "test.pem", "FORGE_BASE_URL": "https://forge.test"}
+	env := func(k string) string { return values[k] }
+	c, err := Load(env, false)
+	if err != nil || c.GitHub.PilotSet != 42 || c.GitHub.PilotDevice != "node-test" {
+		t.Fatal(err)
+	}
+	for k, v := range map[string]string{"FORGE_OPERATOR_TOKEN": "", "FORGE_PILOT_DEVICE_ID": "simulator", "FORGE_PILOT_SET_ID": "0"} {
+		old := values[k]
+		values[k] = v
+		if _, err := Load(env, false); err == nil {
+			t.Error("accepted", k)
+		}
+		values[k] = old
+	}
+}

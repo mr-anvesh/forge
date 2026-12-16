@@ -110,6 +110,7 @@ func (a *App) Register(mux *http.ServeMux) {
 	routes.HandleFunc("GET /github/callback", a.callback)
 	routes.HandleFunc("GET /github/{$}", a.setup)
 	routes.HandleFunc("POST /github/enable", a.setup)
+	routes.HandleFunc("POST /github/pilot", a.setup)
 	routes.HandleFunc("POST /github/logout", a.setup)
 	if a.cfg.WebhookSecret != "" {
 		routes.HandleFunc("POST /github/webhooks", a.webhook)
@@ -123,6 +124,7 @@ func (a *App) Register(mux *http.ServeMux) {
 }
 
 type status struct {
+	ID               int64
 	Name, Arch       string
 	Queued, Assigned int
 	Paused           bool
@@ -130,7 +132,7 @@ type status struct {
 }
 
 func (a *App) statuses(ctx context.Context) ([]status, error) {
-	rows, err := a.db.Query(ctx, `SELECT r.full_name,s.arch,
+	rows, err := a.db.Query(ctx, `SELECT s.id,r.full_name,s.arch,
   (SELECT count(*) FROM github_jobs j WHERE j.repository_id=r.github_id AND j.arch=s.arch AND j.status='queued'),
   s.assigned,r.access_paused OR i.suspended_at IS NOT NULL,
   coalesce(to_char(s.last_poll_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS'), 'Waiting')
@@ -144,7 +146,7 @@ func (a *App) statuses(ctx context.Context) ([]status, error) {
 	var result []status
 	for rows.Next() {
 		var x status
-		if err := rows.Scan(&x.Name, &x.Arch, &x.Queued, &x.Assigned, &x.Paused, &x.LastPoll); err != nil {
+		if err := rows.Scan(&x.ID, &x.Name, &x.Arch, &x.Queued, &x.Assigned, &x.Paused, &x.LastPoll); err != nil {
 			return nil, err
 		}
 		result = append(result, x)
@@ -178,6 +180,10 @@ func (a *App) setup(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
+	if r.URL.Path == "/github/pilot" {
+		a.changePilot(ctx, w, r)
+		return
+	}
 	repos, err := a.api.choices(ctx, s.token)
 	if err != nil {
 		http.Error(w, "Unable to list repositories. Check installation permissions or sign in again at /github/login.", 502)
@@ -209,26 +215,52 @@ func (a *App) setup(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Could not read scale sets", 503)
 		return
 	}
+	pilot, err := a.pilotStatus(ctx)
+	if err != nil {
+		http.Error(w, "Could not read pilot scope", 503)
+		return
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_ = setupPage.Execute(w, struct {
 		Repos []Repository
 		Sets  []status
 		CSRF  string
-	}{repos, sets, s.csrf})
+		Pilot *pilotStatus
+	}{repos, sets, s.csrf, pilot})
 }
 
 var setupPage = template.Must(template.New("github").Parse(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Forge · GitHub Actions</title>
 <style>
-body{font:16px/1.55 system-ui;color:#182630;background:#f7f9fa;margin:5vh auto;padding:1rem;max-width:58rem}h1,h2{line-height:1.2}h2{margin-top:2rem;font-size:1.15rem}header,form{display:flex;gap:.8rem;align-items:center;flex-wrap:wrap}header{justify-content:space-between}select,button{background:white;font:inherit;padding:.45rem .75rem;border:1px solid #9baeb8;border-radius:.4rem;max-width:100%}button{cursor:pointer}button.primary{background:#134e4a;color:white}section{overflow:auto}table{width:100%;text-align:left;border-collapse:collapse}td,th{padding:.65rem;border-bottom:1px solid #cedade}code{white-space:nowrap}
+body{font:16px/1.55 system-ui;color:#182630;background:#f7f9fa;margin:5vh auto;padding:1rem;max-width:58rem}h1,h2{line-height:1.2}h2{margin-top:2rem;font-size:1.15rem}header,form{display:flex;gap:.8rem;align-items:center;flex-wrap:wrap}header{justify-content:space-between}textarea{width:100%;box-sizing:border-box}input,select,button{background:white;font:inherit;padding:.45rem .75rem;border:1px solid #9baeb8;border-radius:.4rem;max-width:100%}button{cursor:pointer}button.primary{background:#134e4a;color:white}section{overflow:auto}table{width:100%;text-align:left;border-collapse:collapse}td,th{padding:.65rem;border-bottom:1px solid #cedade}code{white-space:nowrap}
 </style></head><body>
 <header><strong>Forge / GitHub Actions</strong><form method="post" action="/github/logout"><input type="hidden" name="csrf" value="{{.CSRF}}"><button>Sign out</button></form></header>
-<h1>Runner discovery</h1>
-<p>Discovery is active. This version advertises zero runner capacity and cannot execute jobs. Use a test repository and cancel test jobs in GitHub after checking the queue.</p>
+<h1>GitHub Actions</h1>
+{{with .Pilot}}
+<h2>Single-slot pilot · {{.Repo}}</h2>
+<p><code>forge-linux-{{.Arch}}</code> on {{.Device}} · <a href="/devices">Pair or revoke a device</a></p>
+<p>Available {{.Available}} · Held {{.Held}} · Remaining budget {{.Budget}} (microcredits)<br>Calibration expires (UTC) {{.ValidUntil}}</p>
+{{if .Lease}}<h2>Active lease</h2><p>{{.Lease}} · {{.State}} · {{.VM}} · Deadline {{.Deadline}} UTC</p>{{else}}<p>No active lease.</p>{{end}}
+<h2>Seed account</h2>
+<form method="post" action="/github/pilot">
+<input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="set" value="{{.Set}}"><input type="hidden" name="device" value="{{.Device}}">
+<input type="hidden" name="operation" value="{{.Operation}}">
+<label>Whole credits <input name="credits" type="number" min="1" max="1000000" required></label>
+<label>Reason <input name="reason" maxlength="200" required></label>
+<button name="action" value="grant">Grant credits</button></form>
+<h2>Approve a reference machine</h2>
+<p>Paste this device’s <code>forge benchmark --live</code> report to link it to the funding account for 30 days from measurement. Each job can hold up to 10 credits for 10 minutes at one credit per minute. Approval can enable real jobs immediately.</p>
+<form method="post" action="/github/pilot">
+<input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="set" value="{{.Set}}"><input type="hidden" name="device" value="{{.Device}}">
+<textarea name="report" rows="5" aria-label="Benchmark JSON" required></textarea>
+<label>Cumulative budget in whole credits <input name="credits" type="number" min="1" max="1000000" required></label>
+<button name="action" value="calibrate" class="primary">Approve and set budget</button></form>
+{{else}}
+<p>Discovery is active. This configuration advertises zero runner capacity and cannot execute jobs. Use a test repository and cancel test jobs in GitHub after checking the queue.</p>{{end}}
 <h2>Repository scale sets</h2>
-{{if .Sets}}<section><table><thead><tr><th>Repository</th><th>Label</th><th>Queued</th><th>Assigned</th><th>Last poll (UTC)</th></tr></thead>
-<tbody>{{range .Sets}}<tr><td>{{.Name}}</td><td><code>forge-linux-{{.Arch}}</code></td><td>{{.Queued}}</td><td>{{.Assigned}}</td><td>{{if .Paused}}Access paused{{else}}{{.LastPoll}}{{end}}</td></tr>{{end}}</tbody></table></section>
+{{if .Sets}}<section><table><thead><tr><th>Set ID</th><th>Repository</th><th>Label</th><th>Queued</th><th>Assigned</th><th>Last poll (UTC)</th></tr></thead>
+<tbody>{{range .Sets}}<tr><td>{{.ID}}</td><td>{{.Name}}</td><td><code>forge-linux-{{.Arch}}</code></td><td>{{.Queued}}</td><td>{{.Assigned}}</td><td>{{if .Paused}}Access paused{{else}}{{.LastPoll}}{{end}}</td></tr>{{end}}</tbody></table></section>
 {{else}}<p>No scale sets enabled yet.</p>{{end}}
 <h2>Enable discovery</h2>
 <p>Enabling creates a repository-scoped scale set on GitHub. Install the Forge App with Administration read and write, Actions read and Metadata read. Only repository admins can enable it.</p>

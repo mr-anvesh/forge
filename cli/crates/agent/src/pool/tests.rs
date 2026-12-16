@@ -278,3 +278,63 @@ fn pause_and_cancel_during_create_never_recycle_a_claimed_vm() {
     pool.complete(&action, true);
     assert_eq!(pool.next(&p, never), Some(Action::Remove("clone".into())));
 }
+
+#[test]
+fn launch_once_and_retire_after_exit_or_interrupted_start() {
+    for warm in [0, 1] {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = Journal::open(dir.path(), "device").unwrap();
+        let mut pool = Pool::default();
+        let mut p = policy();
+        p.capacity = 1;
+        p.warm = warm;
+        if warm == 1 {
+            prepare(&mut pool, &p, "guest");
+        }
+        let frame = offer(0, "job");
+        pool.claim(&p, &frame, 1, NOW, || "guest".into()).unwrap();
+        assert!(
+            pool.begin_launch(&p, &frame, "cmd-job", "guest", NOW)
+                .is_none()
+        );
+        while let Some(action) = pool.next(&p, never) {
+            pool.complete(&action, true)
+        }
+        assert!(
+            pool.begin_launch(&p, &frame, "wrong", "guest", NOW)
+                .is_none()
+        );
+        assert!(
+            pool.begin_launch(&p, &frame, "cmd-job", "other", NOW)
+                .is_none()
+        );
+        assert!(
+            pool.begin_launch(&p, &frame, "cmd-job", "guest", NOW)
+                .is_some()
+        );
+        journal.save(&pool).unwrap();
+        let mut recovering = journal.load("device").unwrap();
+        recovering.recover(&BTreeMap::from([("guest".into(), "Running".into())]));
+        assert_eq!(
+            recovering.next(&p, never),
+            Some(Action::Remove("guest".into()))
+        );
+        pool.runner_status("guest", true);
+        pool.recover(&BTreeMap::from([("guest".into(), "Running".into())]));
+        assert_eq!(pool.slots[&0].stage, Stage::Running);
+        assert!(
+            pool.begin_launch(&p, &frame, "cmd-job", "guest", NOW)
+                .is_none()
+        );
+        pool.runner_status("guest", false);
+        let removal = pool.next(&p, never).unwrap();
+        assert_eq!(removal, Action::Remove("guest".into()));
+        pool.complete(&removal, true);
+        assert!(pool.claim(&p, &frame, 1, NOW, never).is_err());
+        if warm == 1 {
+            prepare(&mut pool, &p, "replacement");
+        } else {
+            assert!(pool.next(&p, never).is_none());
+        }
+    }
+}

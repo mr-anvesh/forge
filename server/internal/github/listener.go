@@ -81,18 +81,19 @@ func (s *stream) Acquire(ctx context.Context, setID int64, ids []int64) ([]int64
 
 // JIT is deliberately not called by discovery. Phase F invokes it after
 // rechecking the funded lease and guest readiness.
-func (s *stream) JIT(ctx context.Context, setID int64, name string) (string, error) {
+func (s *stream) JIT(ctx context.Context, setID int64, name string) (Registration, error) {
 	if setID != s.set.ID || name == "" {
-		return "", errAccess
+		return Registration{}, errAccess
 	}
 	result, err := s.client.GenerateJitRunnerConfig(ctx, &scaleset.RunnerScaleSetJitRunnerSetting{Name: name, WorkFolder: "_work"}, s.set.RemoteID)
 	if err != nil {
-		return "", err
+		return Registration{}, err
 	}
-	if result == nil || result.EncodedJITConfig == "" {
-		return "", errors.New("empty runner configuration")
+	if result == nil || result.EncodedJITConfig == "" || result.Runner == nil || result.Runner.ID <= 0 ||
+		result.Runner.Name != name || result.Runner.RunnerScaleSetID != s.set.RemoteID {
+		return Registration{}, errors.New("invalid runner registration")
 	}
-	return result.EncodedJITConfig, nil
+	return Registration{ID: int64(result.Runner.ID), Config: result.EncodedJITConfig}, nil
 }
 
 // The SDK calls Scale once at session creation, on idle polls, and before
@@ -181,7 +182,7 @@ func (s *stream) observe(ctx context.Context, m *scaleset.RunnerScaleSetMessage)
      ON CONFLICT(set_id,request_id) DO UPDATE SET state=excluded.state,updated_at=now(),
        runner_id=coalesce(excluded.runner_id,github_requests.runner_id),
        runner_name=coalesce(excluded.runner_name,github_requests.runner_name),result=excluded.result
-     WHERE github_requests.state<>'completed' AND
+     WHERE github_requests.scale_job_id=excluded.scale_job_id AND github_requests.run_id=excluded.run_id AND github_requests.state<>'completed' AND
        (excluded.state='completed' OR excluded.state='running'
         OR (excluded.state='assigned' AND github_requests.state<>'running'))`,
 				s.set.ID, b.RunnerRequestID, b.JobID, b.WorkflowRunID, state, runner, name, result)
@@ -279,6 +280,9 @@ func (s *stream) resolve(ctx context.Context, requested, got []int64) error {
 				if _, err = credits.Release(ctx, tx, lease, "no_start"); err != nil {
 					return err
 				}
+				if _, err = tx.Exec(ctx, "UPDATE pilot_runs SET withdrawn_at=now(),retired_at=now() WHERE lease_id=$1 AND offer IS NULL", lease); err != nil {
+					return err
+				}
 				if err = scheduler.ConfirmRemoved(ctx, tx, lease); err != nil {
 					return err
 				}
@@ -307,6 +311,9 @@ func (a *App) listenOnce(ctx context.Context, set Set) error {
 		}
 	}()
 	stream := stream{set: set, client: client, session: c, db: a.db, grants: a.grants}
+	if p, ok := a.grants.(*Pilot); ok && p.set.ID == set.ID {
+		return stream.Listen(ctx, func(Demand) error { p.notify(); return nil })
+	}
 	return stream.Listen(ctx, nil)
 }
 

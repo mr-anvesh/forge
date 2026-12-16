@@ -92,8 +92,7 @@ func (g *DiscoverySlot) PollComplete(ctx context.Context, s Set) error {
 	return nil
 }
 
-// NewFundedSlot is the single-slot integration for the pilot. Production
-// listeners keep nil grants until they can deliver runners in Phase F.
+// NewFundedSlot binds discovery to a specific allocator epoch and slot.
 func NewFundedSlot(db *pgxpool.Pool, sets []int64, device string, slot, leader int32) (*DiscoverySlot, error) {
 	if device == "" || slot < 0 || slot >= 32 || leader <= 0 {
 		return nil, errors.New("invalid allocator slot")

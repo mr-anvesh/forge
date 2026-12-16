@@ -46,6 +46,9 @@ pub fn limits(args: &[String]) -> Result<Limits> {
     };
     let mut args = args.iter();
     while let Some(flag) = args.next() {
+        if flag == "--allow-jobs" {
+            continue;
+        }
         if flag == "--ac-only" {
             l.ac_only = true;
             continue;
@@ -91,11 +94,14 @@ fn random_name() -> String {
 enum Work {
     Inspect,
     Apply(Action),
+    Launch(transport::Launch, u64),
+    Probe(String),
 }
 
 enum Outcome {
     Inventory(forge_runtime::multipass::Result<std::collections::BTreeMap<String, String>>),
     Completed(Action, Option<String>),
+    Runner(String, Option<bool>),
 }
 
 fn work(mut runtime: Runtime<Local>) -> (mpsc::Sender<Work>, mpsc::Receiver<Outcome>) {
@@ -103,11 +109,30 @@ fn work(mut runtime: Runtime<Local>) -> (mpsc::Sender<Work>, mpsc::Receiver<Outc
     let (done, events) = mpsc::channel();
     thread::spawn(move || {
         for task in queue {
-            let Work::Apply(job) = task else {
-                if done.send(Outcome::Inventory(runtime.inventory())).is_err() {
-                    break;
+            let job = match task {
+                Work::Apply(job) => job,
+                Work::Inspect => {
+                    if done.send(Outcome::Inventory(runtime.inventory())).is_err() {
+                        break;
+                    }
+                    continue;
                 }
-                continue;
+                Work::Launch(launch, remaining) => {
+                    let active = runtime
+                        .launch(&launch.vm, launch.jit_config, remaining)
+                        .is_ok();
+                    if done.send(Outcome::Runner(launch.vm, Some(active))).is_err() {
+                        break;
+                    }
+                    continue;
+                }
+                Work::Probe(name) => {
+                    let active = runtime.runner_active(&name).ok();
+                    if done.send(Outcome::Runner(name, active)).is_err() {
+                        break;
+                    }
+                    continue;
+                }
             };
             let result = match &job {
                 Action::Clone(base, name) if *base == runtime.template => runtime.clone_guest(name),
@@ -136,6 +161,7 @@ fn inventory(
     driver: &str,
     device: &str,
     epoch: i32,
+    allow_jobs: bool,
 ) -> (serde_json::Value, Frame) {
     let n = pool.counts(p.capacity);
     let slots: Vec<_> = pool
@@ -143,10 +169,13 @@ fn inventory(
         .iter()
         .map(|(slot, v)| json!({"slot":slot,"vm":v.name,"stage":v.stage,"claim":v.claim}))
         .collect();
-    let inv = json!({
+    let mut inv = json!({
         "v":1,"type":"inventory","session_epoch":epoch,"device_id":device,"slots":slots,
         "template":p.revision,"power":p.power,"driver":driver,"accepting":p.enabled(pool),"limits":limits
     });
+    if allow_jobs {
+        inv["runner"] = json!(true);
+    }
     let heartbeat = Frame {
         v: 1,
         device_id: device.to_owned(),
@@ -166,7 +195,7 @@ fn inventory(
     (inv, heartbeat)
 }
 
-pub fn run(dir: &Path, limits: Limits) -> Result<()> {
+pub fn run(dir: &Path, limits: Limits, allow_jobs: bool) -> Result<()> {
     let _lock = lock(dir)?;
     let auth = Credentials::read(dir)?;
     let device = auth.device_id.clone();
@@ -205,6 +234,7 @@ pub fn run(dir: &Path, limits: Limits) -> Result<()> {
     let mut last_sync = None::<Instant>;
     let mut power = Power::Unknown;
     let mut next_probe = Instant::now();
+    let mut next_runner_probe = Instant::now();
     let mut capacity = 0;
     let mut limiting = "unknown";
     let mut stop = false;
@@ -227,6 +257,14 @@ pub fn run(dir: &Path, limits: Limits) -> Result<()> {
         if let Ok(outcome) = events.try_recv() {
             inflight = false;
             match outcome {
+                Outcome::Runner(name, active) => {
+                    if let Some(active) = active {
+                        pool.runner_status(&name, active)
+                    } else {
+                        last_error = Some("runner state unavailable".into())
+                    }
+                    next_runner_probe = Instant::now() + Duration::from_secs(5);
+                }
                 Outcome::Inventory(Ok(names)) => {
                     pool.recover(&names);
                     inspect = false;
@@ -304,8 +342,8 @@ pub fn run(dir: &Path, limits: Limits) -> Result<()> {
                     stop = true;
                     last_sync = None;
                 }
-                Event::Sync(epoch, offers) => {
-                    if inspect {
+                Event::Sync(epoch, offers, launch) => {
+                    if inspect || (!allow_jobs && !offers.is_empty()) {
                         continue;
                     }
                     if !pool.reconcile(&offers) {
@@ -321,10 +359,22 @@ pub fn run(dir: &Path, limits: Limits) -> Result<()> {
                             last_error = Some(format!("offer declined: {reason}"));
                         }
                     }
+                    if let Some(launch) = launch
+                        && !inflight
+                        && let [offer] = offers.as_slice()
+                        && let Some(remaining) =
+                            pool.begin_launch(&p, offer, &launch.command_id, &launch.vm, now)
+                    {
+                        journal.save(&pool)?;
+                        worker.send(Work::Launch(launch, remaining))?;
+                        inflight = true;
+                    }
                     dirty = true;
                 }
                 Event::Inventory(epoch, reply) => {
-                    let _ = reply.send(inventory(&pool, &p, limits, &driver, &device, epoch));
+                    let _ = reply.send(inventory(
+                        &pool, &p, limits, &driver, &device, epoch, allow_jobs,
+                    ));
                 }
             }
         }
@@ -364,6 +414,13 @@ pub fn run(dir: &Path, limits: Limits) -> Result<()> {
             worker.send(Work::Inspect)?;
             inflight = true;
         }
+        if !inflight
+            && Instant::now() >= next_runner_probe
+            && let Some(vm) = pool.slots.values().find(|vm| vm.stage == Stage::Running)
+        {
+            worker.send(Work::Probe(vm.name.clone()))?;
+            inflight = true;
+        }
         if let Some(req) = control {
             let reason = if stop {
                 "stopping"
@@ -381,7 +438,7 @@ pub fn run(dir: &Path, limits: Limits) -> Result<()> {
             let status = json!({
                 "device_id":device, "online":p.online, "paused":pool.paused, "stopping":stop,
                 "power":power, "ac_only":limits.ac_only, "accepting":p.enabled(&pool),
-                "capacity":capacity, "warm_target":limits.warm, "limiting":reason,
+                "capacity":capacity, "allow_jobs":allow_jobs,"warm_target":limits.warm, "limiting":reason,
                 "slots":counts, "last_error":last_error, "instances":pool.slots,
                 "driver":driver, "template":REVISION, "source":template, "limits":limits
             });

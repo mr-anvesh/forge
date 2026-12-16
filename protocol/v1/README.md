@@ -23,7 +23,8 @@ the second. Inventory claim deadlines are Unix seconds.
 
 Use the [device credential](../../docs/agent.md#pair-a-device) as a bearer
 token. After `hello` and `welcome`, repeat the following exchange every
-15 seconds.
+15 seconds. Agents opting into the one-slot runner pilot set `runner: true`
+in inventory and exchange snapshots every three seconds.
 
 1. The agent sends `inventory` with the current session epoch. The server
    checks the device, revocation, epoch, limits and slot identifiers, then
@@ -31,8 +32,7 @@ token. After `hello` and `welcome`, repeat the following exchange every
    shared across nodes. The clone source name stays local.
 2. The server returns `assignments` with the complete list of active
    `offer` objects for the device. Each offer has the current session epoch.
-   Phase D reads the assignment projection. Until the allocator writes it,
-   the list is empty.
+   A pilot offer requires an assigned GitHub request and a funded lease.
 3. The agent sends the matching aggregate `heartbeat` and waits for `ack`
    before applying the snapshot. Quarantined slots count as retiring in
    the aggregate. Missing or invalid replies suspend refill. An explicit
@@ -57,6 +57,22 @@ IDs or lease IDs. An AC-only device cannot accept work on battery or
 unknown power. Reject snapshots with mixed leader epochs, duplicate slot,
 lease or command IDs, stale epochs, or slots outside 0–31.
 
+## Single-use launch
+
+A slot with a matching claim and stage `ready` reports guest readiness
+after a fresh health check. The server can attach one optional `launch`
+object to an assignments reply containing exactly one offer. Its
+`command_id` must match that offer, `vm` must match the owned guest, and
+`jit_config` contains a one-use base64 credential. Never log the reply or
+save it to either journal. Only act after the matching heartbeat ack.
+
+The agent persists `launching` before handing the credential to the VM
+worker and reports `running` after bootstrap. Both stages require a claim.
+A repeated offer preserves the claim and never implies another launch.
+An empty snapshot withdraws the offer. After verified removal, subsequent
+inventory must omit the old VM and claim. An expired or declined offer
+cannot issue a credential without a valid claim. See [pilot recovery](../../docs/pilot.md).
+
 ## Contract tests
 
 Tests process [the shared corpus](fixtures/cases.json) in order with a fixed
@@ -66,5 +82,5 @@ one device and slot. Duplicate command IDs and heartbeat sequences are
 scoped to the current session in the foundation fixtures. See the
 [gateway tests](../../server/internal/devices/pairing_test.go) and
 [pool tests](../../cli/crates/agent/src/pool/tests.rs) for enrolled
-sessions. Renewals, lifecycle events and one-use runner credentials
-remain future work.
+sessions. The [pilot test](../../server/internal/github/supervisor_test.go)
+exercises delivery across both languages. Renewals remain future work.

@@ -34,7 +34,9 @@ fn connect(endpoint: &str, token: &str) -> Result<Socket> {
         .to_socket_addrs()?
         .find_map(|addr| TcpStream::connect_timeout(&addr, timeout).ok())
         .ok_or("could not reach Forge")?;
-    stream.set_read_timeout(Some(timeout))?;
+    // A ready inventory can wait up to 25s for the server to verify
+    // GitHub ownership and issue a one-use configuration.
+    stream.set_read_timeout(Some(Duration::from_secs(30)))?;
     stream.set_write_timeout(Some(timeout))?;
     request
         .headers_mut()
@@ -122,7 +124,7 @@ fn state_dir() -> Result<PathBuf> {
 const HELP: &str = "forge simulate-heartbeat
 forge login
 forge benchmark --live
-forge contribute --live --cpu N --memory NGiB --disk NGiB --max-jobs N [--warm-vms N] [--ac-only]
+forge contribute --live --cpu N --memory NGiB --disk NGiB --max-jobs N [--warm-vms N] [--ac-only] [--allow-jobs]
 forge status | pause | resume | stop | credits
 forge pool clear-missing --live <exact-name>
 forge doctor
@@ -172,7 +174,14 @@ fn run() -> Result<()> {
             Ok(())
         }
         [cmd, live, flags @ ..] if cmd == "contribute" && live == "--live" => {
-            supervisor::run(&state_dir()?, supervisor::limits(flags)?)
+            let allow_jobs = flags.iter().any(|s| s == "--allow-jobs");
+            let limits = supervisor::limits(flags)?;
+            if allow_jobs && (limits.max_jobs != 1 || limits.warm > 1) {
+                return Err(
+                    "the runner pilot requires --max-jobs 1 and at most one standby".into(),
+                );
+            }
+            supervisor::run(&state_dir()?, limits, allow_jobs)
         }
         [cmd] if cmd == "simulate-heartbeat" => {
             let endpoint = env::var("FORGE_AGENT_URL")

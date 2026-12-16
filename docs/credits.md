@@ -1,10 +1,9 @@
 # Reservations and baseline credits
 
 Phase E runs the accounting path against PostgreSQL with simulated GitHub
-and device inputs. The shipped server still announces zero execution
-capacity. Phase F will connect live assignment, runner registration,
-cleanup evidence and settlement. There is no automatic balance seed or
-reference machine.
+and device inputs. The [Phase F pilot](pilot.md) connects the same path to
+runner delivery and settlement. An operator must approve a reference
+machine, configure the budget and fund the account.
 
 ## Verify locally
 
@@ -37,8 +36,8 @@ The following inputs must be present for a funded reservation.
 - An enrolled device needs a linked contribution account and a current,
   approved calibration. The operator chooses reference medians for a
   pricing version and links the device to a calibration using that version.
-  These are internal setup records in this phase. No agent may submit its
-  own price. Operator screens are planned for Phase F.
+  The pilot operator can approve a single reference machine at `/github/`.
+  No agent may submit its own price.
 - The latest inventory and heartbeat must agree on the session, driver and
   template. The heartbeat must follow the inventory and be at most 45
   seconds old. The pool must accept work and the numbered position must

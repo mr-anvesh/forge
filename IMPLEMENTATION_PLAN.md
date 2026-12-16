@@ -373,6 +373,10 @@ and never-started jobs consume zero.
 
 ### F · First real job
 
+**In progress.** The [single-slot pilot](docs/pilot.md) is implemented and
+tested with simulated GitHub and Multipass. The checklist includes live
+acceptance. Keep the milestone open until the evidence below is recorded.
+
 Limit the pilot to one test installation, one repository, one native label,
 one slot, and one warm guest. Use the normal lease and accounting path from
 day one. With only one eligible candidate, the scheduler has no ranking
@@ -381,15 +385,15 @@ decision to make yet.
 - [ ] Build the minimal operator screens for GitHub setup, pairing approval,
   balance seeding, label status and active leases. Configure a reachable LAN
   TLS endpoint. Prove the path with no public webhook endpoint.
-- [ ] Connect the adapter to reservations. A demand hint wakes the scheduler.
+- [x] Connect the adapter to reservations. A demand hint wakes the scheduler.
   A committed reservation permits acquisition. Confirm assigned demand before
   dispatching an offer. Release unused reservations once no-start is certain.
-- [ ] After `guest_ready`, recheck the current owner, slot, architecture,
+- [x] After `guest_ready`, recheck the current owner, slot, architecture,
   device session and lease. Call `GenerateJitRunnerConfig` once. Transfer
   the payload via standard input into a restrictive temporary guest file.
   The bootstrap consumes and removes it, launches the official runner as
   the runner user, and reports startup. Keep secrets out of logs and traces.
-- [ ] Persist the actual assignment and reconcile its final state from
+- [x] Persist the actual assignment and reconcile its final state from
   GitHub. The guest process exiting is a cleanup signal. The GitHub
   conclusion and timestamps determine the job outcome and charge.
 - [ ] Destroy the claimed VM, confirm inventory absence, retire stale runner

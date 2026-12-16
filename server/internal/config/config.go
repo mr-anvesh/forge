@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"net"
+	"strconv"
 	"strings"
 
 	"github.com/mr-anvesh/forge/server/internal/protocol"
@@ -56,5 +57,16 @@ func Load(env func(string) string, migrateOnly bool) (Config, error) {
 		return Config{}, errors.New("TLS required outside numeric loopback")
 	}
 	c.GitHub, err = githubConfig(env)
-	return c, err
+	if err != nil {
+		return Config{}, err
+	}
+	set, device := env("FORGE_PILOT_SET_ID"), env("FORGE_PILOT_DEVICE_ID")
+	if set != "" || device != "" {
+		id, err := strconv.ParseInt(set, 10, 64)
+		if err != nil || id < 1 || !protocol.ValidID(device) || device == c.DeviceID || c.OperatorToken == "" || c.GitHub == nil {
+			return Config{}, errors.New("pilot requires a positive FORGE_PILOT_SET_ID, enrolled FORGE_PILOT_DEVICE_ID, GitHub and FORGE_OPERATOR_TOKEN")
+		}
+		c.GitHub.PilotSet, c.GitHub.PilotDevice = id, device
+	}
+	return c, nil
 }

@@ -210,3 +210,16 @@ func TestAssignmentSnapshot(t *testing.T) {
 		t.Fatal("accepted revoked session")
 	}
 }
+
+func TestRunningInventoryRequiresClaim(t *testing.T) {
+	inv := strings.Replace(exampleInventory, `"ready"`, `"running"`, 1)
+	if validateInventory([]byte(inv), "node-04", 12) == nil {
+		t.Fatal("accepted unclaimed runner")
+	}
+	inv = strings.Replace(inv, `"claim":null`, `"claim":{"command_id":"cmd","lease_id":"lease","generation":1,"deadline":1000}`, 1)
+	inv = strings.Replace(inv, `"accepting":true`, `"accepting":true,"runner":true`, 1)
+	checkWireSchema(t, []byte(inv))
+	if err := validateInventory([]byte(inv), "node-04", 12); err != nil {
+		t.Fatal(err)
+	}
+}

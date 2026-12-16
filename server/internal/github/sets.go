@@ -29,6 +29,8 @@ type session interface {
 	Close(context.Context) error
 }
 type remote interface {
+	GetRunnerByName(context.Context, string) (*scaleset.RunnerReference, error)
+	RemoveRunner(context.Context, int64) error
 	ListRunnerScaleSets(context.Context, int) ([]scaleset.RunnerScaleSet, error)
 	CreateRunnerScaleSet(context.Context, *scaleset.RunnerScaleSet) (*scaleset.RunnerScaleSet, error)
 	open(context.Context, int) (session, error)

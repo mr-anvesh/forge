@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -84,7 +85,9 @@ func (a *App) scan(ctx context.Context, r Repository, cursor *int) error {
 		return err
 	}
 	prefix := "/repos/" + r.Name + "/actions/runs"
-	rows, err := a.db.Query(ctx, `SELECT run_id,attempt FROM github_jobs WHERE repository_id=$1 AND status<>'completed'
+	rows, err := a.db.Query(ctx, `SELECT run_id,attempt FROM github_jobs WHERE repository_id=$1 AND (status<>'completed' OR
+ (NOT rest_confirmed AND EXISTS(SELECT 1 FROM leases l JOIN open_holds h ON h.lease_id=l.id
+ WHERE l.repository_id=$1 AND l.runner_name=github_jobs.runner_name)))
  GROUP BY run_id,attempt ORDER BY min(checked_at),run_id,attempt LIMIT 4`, r.ID)
 	if err != nil {
 		return err
@@ -100,6 +103,33 @@ func (a *App) scan(ctx context.Context, r Repository, cursor *int) error {
 	}
 	if err = rows.Err(); err != nil {
 		return err
+	}
+	// A short pilot job can finish between scans and fall off the recent
+	// list. Target its actual assigned run and include all rerun attempts.
+	var runID int64
+	err = a.db.QueryRow(ctx, `SELECT x.run_id FROM pilot_runs p JOIN leases l ON l.id=p.lease_id
+      JOIN open_holds h ON h.lease_id=l.id JOIN github_requests x ON x.set_id=l.set_id
+       AND x.runner_id=p.runner_id AND x.runner_name=l.runner_name
+      WHERE l.repository_id=$1 AND x.state IN ('running','completed')
+      ORDER BY l.reserved_at LIMIT 1`, r.ID).Scan(&runID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	if runID > 0 {
+		jobs, err := pages[job](ctx, a.api, token, fmt.Sprintf("%s/%d/jobs?filter=all", prefix, runID), "jobs", maxPages)
+		if err != nil && !errors.Is(err, errLimit) && !errors.Is(err, apiError(404)) {
+			return err
+		}
+		for _, j := range jobs {
+			if j.RunID != runID {
+				return errors.New("GitHub returned a different workflow run")
+			}
+			if j.Attempt > 0 {
+				if err = recordJob(ctx, a.db, r.ID, j, true); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	for _, status := range []string{"queued", "in_progress"} {
 		found, err := pages[run](ctx, a.api, token, prefix+"?status="+status, "workflow_runs", 2)

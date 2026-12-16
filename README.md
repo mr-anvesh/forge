@@ -12,8 +12,8 @@ has offline tests. Live host compatibility is still pending.
 
 **Phase C** adds [GitHub App setup and demand discovery](docs/github-discovery.md).
 The default stays offline. When configured, the server can create scale
-sets and display queued jobs. It advertises zero capacity until the agent
-and reservation system can run jobs. Use a disposable test repository.
+sets and display queued jobs. Discovery alone advertises zero capacity.
+Use a disposable test repository.
 
 **Phase D** adds [device pairing and the warm VM pool](docs/agent.md).
 The supervisor persists its inventory, recovers after restart and accepts
@@ -21,8 +21,12 @@ local controls offline. VM creation requires explicit `--live` commands.
 
 **Phase E** adds [atomic reservations and baseline credits](docs/credits.md).
 PostgreSQL tests exercise funded acquisition, settlement and recovery
-using simulated GitHub and device inputs. Live GitHub capacity remains
-zero until Phase F connects runner delivery.
+using simulated GitHub and device inputs.
+
+**Phase F** adds an opt-in [single-slot runner pilot](docs/pilot.md).
+The server and agent must both enable execution. Tests cover the handoff,
+one-use launch, cleanup and settlement with simulated external services.
+Live GitHub and Multipass acceptance is pending.
 
 - [PROJECT.md](PROJECT.md) — Architecture proposal
 - [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) — Build order, component contracts, and acceptance tests
@@ -150,6 +154,7 @@ the values before startup. Do not commit local credentials.
 | `FORGE_STATE_DIR` | Private agent directory. Defaults to `.forge` under the user home directory. |
 | `FORGE_STORAGE_PATH` | Existing path on the Multipass disk volume for free-space checks. Defaults to the state directory. |
 | `FORGE_TLS_CERT`, `FORGE_TLS_KEY` | Supply both PEM paths to enable HTTPS and WSS. Required outside numeric loopback. |
+| `FORGE_PILOT_SET_ID`, `FORGE_PILOT_DEVICE_ID` | Optional local scale set and paired device for the [runner pilot](docs/pilot.md). Leave both unset for discovery. |
 | `FORGE_TEST_DATABASE_URL` | Opts into PostgreSQL integration tests. Use a dedicated disposable test database. |
 
 For a LAN listener, use a certificate trusted by the client OS and set
@@ -164,8 +169,7 @@ HTTP availability. `GET /readyz` also checks PostgreSQL and returns 503
 when unavailable. Logs go to stderr as JSON. SIGINT and SIGTERM cancel the
 service context, close agent connections, and drain workers before the
 database pool closes. With GitHub enabled the server also supervises REST
-discovery and one scale-set session per active label. Continuous allocation, command delivery
-and VM recovery workers belong to later packages.
+discovery and one scale-set session per active label. The optional pilot also reconciles its single slot and credit holds.
 
 ## Verification
 
@@ -188,6 +192,7 @@ retains its two synthetic sessions so you can inspect them.
 
 ```sh
 export FORGE_TEST_DATABASE_URL="$FORGE_DATABASE_URL"
+export FORGE_TEST_AGENT="$PWD/cli/target/debug/forge"
 (cd server && go test -race -count=1 ./internal/store ./internal/github ./internal/devices)
 python3 tests/e2e/heartbeat.py
 python3 tests/e2e/supervisor.py

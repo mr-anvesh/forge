@@ -58,3 +58,47 @@ Dir.mktmpdir do |tmp|
   check.call(false, {})
 end
 puts "Ubuntu cloud-config, runner pins, guest shell syntax and offline isolation fixture passed"
+
+# Run the embedded bootstrap against a fake service manager and listener.
+# Never invoke the host service manager, chown, or write to /run.
+launch = File.read(File.expand_path("../../cli/crates/runtime/src/multipass/launch.sh", __dir__))
+Dir.mktmpdir do |tmp|
+  Dir.mkdir("#{tmp}/bin")
+  File.write("#{tmp}/chown", <<~'BASH')
+    #!/bin/bash
+    set -eu
+    test "$1" = runner:runner
+    test "$(LC_ALL=C ls -ld "$2" | cut -c1-10)" = "drwx------"
+    test "$(LC_ALL=C ls -l "$3" | cut -c1-10)" = "-rw-------"
+  BASH
+  File.write("#{tmp}/systemd-run", <<~'BASH')
+    #!/bin/bash
+    set -eu
+    [[ "$*" == *"--uid=runner --gid=runner"* ]]
+    [[ "$*" == *"RuntimeMaxSec=60"* ]]
+    [[ "$*" != *"cHJpdmF0ZQ=="* ]]
+    while [[ "$1" != /bin/bash ]]; do shift; done
+    exec "$@"
+  BASH
+  File.write("#{tmp}/bin/Runner.Listener", <<~'BASH')
+    #!/bin/bash
+    set -eu
+    test "$*" = run
+    test "$ACTIONS_RUNNER_INPUT_JITCONFIG" = "cHJpdmF0ZQ=="
+    test ! -e forge-launch.*/config
+    touch started
+  BASH
+  File.write("#{tmp}/systemctl", "#!/bin/bash\ntest -f started\n")
+  %w[chown systemd-run systemctl bin/Runner.Listener].each { |f| File.chmod(0755, "#{tmp}/#{f}") }
+  ["", "cHJpdmF0ZQ=="].each do |config|
+    stdout, stderr, status = Open3.capture3(
+      {"PATH" => "#{tmp}:/usr/bin:/bin"}, "bash", "-c",
+      launch.sub("/run/forge-launch", "./forge-launch"), "forge-launch", "60",
+      stdin_data: config, chdir: tmp
+    )
+    abort "bootstrap result" unless status.success? == !config.empty?
+    abort "bootstrap output" unless stdout.empty? && stderr.empty?
+    abort "bootstrap material retained" unless Dir.glob("#{tmp}/forge-launch.*").empty?
+  end
+end
+puts "Runner bootstrap consumed private input and removed its temporary files"

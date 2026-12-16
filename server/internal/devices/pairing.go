@@ -22,6 +22,7 @@ import (
 type Registry struct {
 	DB            *pgxpool.Pool
 	OperatorToken string
+	Dispatch      func(context.Context, string, int32) (*protocol.Offer, *protocol.Launch, error)
 }
 
 func (r *Registry) Register(mux *http.ServeMux) {
@@ -183,6 +184,7 @@ func (r *Registry) manage(w http.ResponseWriter, req *http.Request) {
 
 type inventory struct {
 	protocol.Welcome
+	Runner    bool   `json:"runner,omitempty"`
 	Template  string `json:"template"`
 	Driver    string `json:"driver"`
 	Power     string `json:"power"`
@@ -236,6 +238,10 @@ func validateInventory(buf []byte, id string, epoch int32) error {
 		}
 		slots[*vm.Slot], names[vm.Name] = true, true
 		switch vm.Stage {
+		case "launching", "running":
+			if vm.Claim == nil {
+				return protocol.ErrInvalid
+			}
 		case "pending", "starting", "checking", "ready", "retiring", "quarantined":
 		default:
 			return protocol.ErrInvalid
@@ -254,7 +260,12 @@ func (r *Registry) sync(ctx context.Context, id string, epoch int32, buf []byte)
 	if err := validateInventory(buf, id, epoch); err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	// The ready exchange can include remote ownership checks and JIT.
+	timeout := 5 * time.Second
+	if r.Dispatch != nil {
+		timeout = 25 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	var raw []byte
 	err := r.DB.QueryRow(ctx, `
@@ -279,7 +290,24 @@ func (r *Registry) sync(ctx context.Context, id string, epoch int32, buf []byte)
 		offer.SessionEpoch = epoch
 		offers = append(offers, *offer)
 	}
-	reply, err := json.Marshal(map[string]any{"type": "assignments", "v": 1, "device_id": id, "session_epoch": epoch, "offers": offers})
+	snapshot := map[string]any{"type": "assignments", "v": 1, "device_id": id, "session_epoch": epoch}
+	if r.Dispatch != nil && len(offers) == 0 {
+		offer, launch, err := r.Dispatch(ctx, id, epoch)
+		if err != nil {
+			return nil, err
+		}
+		if offer != nil {
+			offers = append(offers, *offer)
+		}
+		if launch != nil {
+			if offer == nil || launch.CommandID != offer.CommandID || !protocol.ValidID(launch.VM) || launch.Config == "" {
+				return nil, protocol.ErrInvalid
+			}
+			snapshot["launch"] = launch
+		}
+	}
+	snapshot["offers"] = offers
+	reply, err := json.Marshal(snapshot)
 	if err != nil || len(reply)+1 > protocol.MaxBytes {
 		return nil, protocol.ErrInvalid
 	}

@@ -3,8 +3,8 @@
 Phase D lets you pair a trusted machine, measure a disposable Ubuntu
 guest and keep a bounded pool of clean VMs ready. The server stores
 inventory and returns the current assignments. [Phase E](credits.md)
-adds reservations and credit accounting. Phase F adds GitHub runner registration.
-GitHub capacity stays at zero and standby VMs receive no credentials.
+adds reservations and credit accounting. The [Phase F pilot](pilot.md) requires explicit server settings and
+`--allow-jobs` for runner registration. Standby VMs receive no credentials.
 
 ## Try the offline path
 

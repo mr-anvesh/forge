@@ -78,7 +78,15 @@ func run(ctx context.Context, args []string) error {
 		}
 		modules = append(modules, app.Register)
 		workers["github"] = app.Run
-		slog.Info("GitHub discovery enabled", "capacity", 0, "webhooks", cfg.GitHub.WebhookSecret != "")
+		if cfg.GitHub.PilotSet != 0 {
+			pilot, err := app.StartPilot(ctx)
+			if err != nil {
+				return err
+			}
+			agent.Registry.Dispatch = pilot.Dispatch
+			workers["pilot"] = pilot.Run
+		}
+		slog.Info("GitHub discovery enabled", "pilot_set", cfg.GitHub.PilotSet, "webhooks", cfg.GitHub.WebhookSecret != "")
 	}
 	workers["http"] = func(ctx context.Context) error {
 		return web.Serve(ctx, cfg, pool.Ping, agent, modules...)

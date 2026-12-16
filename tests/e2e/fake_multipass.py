@@ -22,6 +22,15 @@ elif op == "list":
     print(json.dumps({"list": [dict(name=k, state=v) for k, v in vms.items()]}))
 elif op == "info":
     print(json.dumps({"errors": [], "info": {args[1]: {"state": vms[args[1]], "mounts": {}}}}))
+elif op == "exec" and args[-2] == "forge-launch":
+    assert args[4:8] == ["sudo", "-n", "/bin/bash", "-c"]
+    assert vms[args[2]] == "Running" and 0 < int(args[-1]) <= 1080
+    assert sys.stdin.read() == "cHJpdmF0ZQ==" and "cHJpdmF0ZQ==" not in str(args)
+    with state.with_name("launched").open("x") as f:
+        f.write(args[2])
+elif op == "exec" and args[-1] == "forge-runner.service":
+    assert state.with_name("launched").read_text() == args[2]
+    print("inactive" if state.with_name("exited").exists() else "active")
 elif op == "exec" and args[-1] == "--wait":
     pass
 elif op == "transfer":

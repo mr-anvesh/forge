@@ -9,7 +9,7 @@ use tungstenite::Message;
 pub enum Event {
     Connected,
     Inventory(i32, mpsc::Sender<(Value, Frame)>),
-    Sync(i32, Vec<Frame>),
+    Sync(i32, Vec<Frame>, Option<Launch>),
     Offline,
     Revoked,
 }
@@ -23,6 +23,15 @@ struct Assignments {
     device_id: String,
     session_epoch: i32,
     offers: Vec<Frame>,
+    launch: Option<Launch>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Launch {
+    pub command_id: String,
+    pub vm: String,
+    pub jit_config: String,
 }
 
 fn exchange(socket: &mut Socket, request: impl serde::Serialize) -> Result<String> {
@@ -61,7 +70,9 @@ fn session(c: &Credentials, tx: &mpsc::Sender<Event>) -> Result<()> {
         let (reply, rx) = mpsc::channel();
         tx.send(Event::Inventory(session_epoch, reply))?;
         let (inventory, mut heartbeat) = rx.recv_timeout(Duration::from_secs(5))?;
-        let snapshot: Assignments = serde_json::from_str(&exchange(&mut socket, inventory)?)?;
+        let pilot = inventory["runner"] == true;
+        let snapshot: Assignments = serde_json::from_str(&exchange(&mut socket, inventory)?)
+            .map_err(|_| "invalid assignment snapshot")?;
         if snapshot.kind != "assignments"
             || snapshot.v != 1
             || snapshot.session_epoch != session_epoch
@@ -70,7 +81,11 @@ fn session(c: &Credentials, tx: &mpsc::Sender<Event>) -> Result<()> {
             return Err("invalid assignment snapshot".into());
         }
         let offers = snapshot.offers;
-        if !Pool::validate_snapshot(&offers, id, session_epoch) {
+        if !Pool::validate_snapshot(&offers, id, session_epoch)
+            || snapshot.launch.as_ref().is_some_and(|launch| {
+                !pilot || !matches!(offers.as_slice(),[Frame {body:Body::Offer{command_id,..},..}] if *command_id == launch.command_id)
+            })
+        {
             return Err("invalid offer".into());
         }
         if let Body::Heartbeat { seq: s, .. } = &mut heartbeat.body {
@@ -80,8 +95,9 @@ fn session(c: &Credentials, tx: &mpsc::Sender<Event>) -> Result<()> {
         if ack.device_id != *id || ack.body != (Body::Ack { session_epoch, seq }) {
             return Err("ack mismatch".into());
         }
-        tx.send(Event::Sync(session_epoch, offers))?;
-        thread::sleep(Duration::from_secs(15));
+        tx.send(Event::Sync(session_epoch, offers, snapshot.launch))?;
+        // Report short-lived startup and teardown transitions promptly.
+        thread::sleep(Duration::from_secs(if pilot { 3 } else { 15 }));
     }
     Ok(())
 }

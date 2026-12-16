@@ -1,9 +1,9 @@
 # GitHub App setup and runner discovery
 
-**Phase C observes jobs. It cannot run them yet.** The Go server can create
+The Go server can create
 repository-scoped scale sets on GitHub.com and watch demand. It advertises
-zero capacity. Only tests enable [funded reservations](credits.md). No agent
-receives a job or a registration credential in this phase.
+zero capacity by default. The [single-slot pilot](pilot.md) adds opt-in
+execution for one native label and one enrolled device.
 
 Use a single server connected to PostgreSQL. By default, the GitHub
 integration is off. Leave the GitHub settings and `FORGE_BASE_URL` empty to
@@ -115,5 +115,4 @@ dispatch a manual test job targeting it and observe the queue. Record
 whether GitHub emits messages at zero advertised capacity. Cancel the job
 in GitHub and verify the queued count returns to zero. Confirm both
 architectures, actual permissions, listener reconnect, and installation
-removal. Do not treat this release as a functioning runner. Phase F connects
-live GitHub demand and runner delivery to the credit ledger.
+removal. Complete [pilot qualification](pilot.md) before relying on live runner delivery.

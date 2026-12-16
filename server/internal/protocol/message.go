@@ -167,3 +167,11 @@ func (o Offer) CheckOffer(session, leader, generation int32, now time.Time) stri
 }
 
 func ValidID(s string) bool { return identifier.MatchString(s) }
+
+// Launch is an in-memory extension of an assignment snapshot. It must
+// never be persisted alongside the offer or included in diagnostics.
+type Launch struct {
+	CommandID string `json:"command_id"`
+	VM        string `json:"vm"`
+	Config    string `json:"jit_config"`
+}

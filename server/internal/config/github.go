@@ -12,6 +12,8 @@ import (
 type GitHub struct {
 	ClientID, ClientSecret, KeyFile, BaseURL, WebhookSecret string
 	OperatorID                                              int64
+	PilotSet                                                int64
+	PilotDevice                                             string
 }
 
 func githubConfig(env func(string) string) (*GitHub, error) {
