@@ -31,7 +31,7 @@ elif op == "transfer":
 elif op == "exec" and args[-1] == "/tmp/forge-benchmark.py":
     if "python3" in args:
         components = "compile javascript compression memory disk crypto".split()
-        print(json.dumps(dict(suite="forge-linux-r1", unix_time=int(time.time()),
+        print(json.dumps(dict(suite="forge-linux-r2", unix_time=int(time.time()),
                               median_ns={key: 100 for key in components})))
     else:
         assert "chmod" in args

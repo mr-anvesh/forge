@@ -280,7 +280,7 @@ pub fn recover(cmd: &mut impl Executable, state: &Path, clear_missing: Option<&s
 }
 
 /// Benchmark work uses a disposable, journaled probe. No runner registration.
-pub fn benchmark(cmd: &mut impl Executable, state: &Path, script: &str) -> Result<Vec<u8>> {
+pub fn benchmark(cmd: &mut impl Executable, state: &Path, script: &str) -> Result<(Host, Vec<u8>)> {
     let host = doctor(cmd)?;
     let db = Journal::open(state, &host)?;
     if !db.unfinished()?.is_empty() {
@@ -317,7 +317,7 @@ pub fn benchmark(cmd: &mut impl Executable, state: &Path, script: &str) -> Resul
         )
     })();
     cleanup(cmd, &db, None)?;
-    result
+    result.map(|data| (host, data))
 }
 
 fn exercise(cmd: &mut impl Executable, db: &Journal, report: &mut Report) -> Result<()> {

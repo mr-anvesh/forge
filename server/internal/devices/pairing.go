@@ -103,10 +103,16 @@ func (r *Registry) me(w http.ResponseWriter, req *http.Request) {
 	hash := sha256.Sum256([]byte(token))
 	var id string
 	var pending bool
+	var balance json.RawMessage
 	err := r.DB.QueryRow(req.Context(), `
- SELECT id, false FROM devices WHERE token_hash=$1 AND revoked_at IS NULL
+ SELECT d.id, false, CASE WHEN a.id IS NULL THEN 'null'::jsonb ELSE jsonb_build_object(
+   'available_microcredits',(a.balance-a.held)::text,'held_microcredits',a.held::text,
+   'pending_microcredits',a.pending::text,'earned_microcredits',a.earned::text,
+   'spent_microcredits',a.spent::text) END
+ FROM devices d LEFT JOIN account_balances a ON a.id=d.account_id
+ WHERE d.token_hash=$1 AND d.revoked_at IS NULL
  UNION ALL
- SELECT device_id, true FROM device_pairings WHERE token_hash=$1 AND expires_at>now()`, hash[:]).Scan(&id, &pending)
+ SELECT device_id, true, NULL FROM device_pairings WHERE token_hash=$1 AND expires_at>now()`, hash[:]).Scan(&id, &pending, &balance)
 	if errors.Is(err, pgx.ErrNoRows) {
 		http.Error(w, "invalid or revoked", 401)
 		return
@@ -120,7 +126,7 @@ func (r *Registry) me(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]string{"device_id": id, "credits": "unavailable_until_phase_e"})
+	json.NewEncoder(w).Encode(map[string]any{"device_id": id, "credits": balance})
 }
 
 var management = template.Must(template.New("pair").Parse(`<!doctype html>
@@ -252,7 +258,8 @@ func (r *Registry) sync(ctx context.Context, id string, epoch int32, buf []byte)
 	defer cancel()
 	var raw []byte
 	err := r.DB.QueryRow(ctx, `
- UPDATE device_sessions s SET inventory=$3::jsonb FROM devices d
+ UPDATE device_sessions s SET inventory=$3::jsonb,inventory_revision=s.inventory_revision+1,
+    inventory_seq=s.last_seq::bigint+1 FROM devices d
  WHERE d.id=$1 AND d.session_epoch=$2 AND d.revoked_at IS NULL AND s.device_id=d.id AND s.session_epoch=$2
  RETURNING (SELECT coalesce(jsonb_agg(offer ORDER BY slot),'[]') FROM device_assignments WHERE device_id=$1)`, id, epoch, buf).Scan(&raw)
 	if err != nil {

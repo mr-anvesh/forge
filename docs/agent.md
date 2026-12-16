@@ -2,8 +2,8 @@
 
 Phase D lets you pair a trusted machine, measure a disposable Ubuntu
 guest and keep a bounded pool of clean VMs ready. The server stores
-inventory and returns the current assignments. The allocator and credit
-ledger arrive in Phase E. Phase F adds GitHub runner registration.
+inventory and returns the current assignments. [Phase E](credits.md)
+adds reservations and credit accounting. Phase F adds GitHub runner registration.
 GitHub capacity stays at zero and standby VMs receive no credentials.
 
 ## Try the offline path
@@ -44,9 +44,9 @@ The Rust tests cover the pool policy independently of host capacity.
    enters the code and operator token at `/devices` and selects **Approve
    code**. The code expires in five minutes. Wait for the CLI to print the
    paired device ID and retain the ID for revocation.
-4. Run `forge credits` to check the paired identity. The current response
-   includes `"credits":"unavailable_until_phase_e"`. There is no balance
-   or charge calculation yet.
+4. Run `forge credits` to check the paired identity and the linked account's
+   balances. Amounts are decimal strings in microcredits. Newly paired
+   devices report `"credits": null` until an account is linked.
 
 The CLI generates the device secret and saves it with the server origin
 in `device.json` after approval. PostgreSQL stores its SHA-256 digest.
@@ -81,9 +81,11 @@ forge contribute --live --cpu 6 --memory 12GiB --disk 140GiB \
 and per-instance purge support. The benchmark uses a disposable clone,
 checks guest health and runs the versioned suite as the guest runner
 user. It reports the median of three measurements in nanoseconds for
-compilation, JavaScript parsing, compression, memory copies, disk writes
-and hashing. Save the JSON if you want to compare runs. The suite and
-Unix timestamp identify the measurement. No score is uploaded.
+compilation, JavaScript bundling, compression, memory copies, disk writes
+and hashing. Save the JSON for operator review. It includes the suite,
+Unix timestamp and guest configuration. No score is uploaded. This probe
+measures concurrency one. The two-slot example above demonstrates pool
+management and needs separate calibration before funded use.
 
 `contribute` runs in the foreground. Its CPU, whole-GiB memory, whole-GiB
 disk and job limits apply to the entire pool. Each slot budgets two CPUs,

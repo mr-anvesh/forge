@@ -47,7 +47,21 @@ with tempfile.TemporaryDirectory() as directory:
     os.chdir(directory)
     Path("test.rs").write_text('fn main(){println!("{}", (1..100000i64).sum::<i64>());}')
     Path("test.cpp").write_text('#include <vector>\nint main(){std::vector<int> v(999);return v[0];}')
-    Path("test.js").write_text("const vm=require('vm'); new vm.Script('let x=0;'+'x+=1;'.repeat(20000));")
+    # Bundle a fixed dependency graph without fetching npm packages.
+    for i in range(128):
+        Path(f"mod{i}.js").write_text(f"export function f{i}(x) {{" + "x+=1;" * 160 + "return x;}")
+    Path("entry.js").write_text("".join(f'import {{f{i}}} from "./mod{i}.js";\n' for i in range(128)))
+    Path("test.js").write_text(r"""
+const fs = require("fs");
+const entry = fs.readFileSync("entry.js", "utf8");
+const bundle = entry.replace(/import \{(f\d+)\} from "(.+?)";/g, (_, name, file) => {
+    const source = fs.readFileSync(file, "utf8");
+    if (!source.startsWith("export function " + name + "(")) throw Error("unresolved import");
+    return source.slice(7);
+});
+new (require("vm").Script)(bundle);
+fs.writeFileSync("bundle.js", bundle);
+""")
     measurements = {
         "compile": measure(compile_sources),
         "javascript": measure(lambda: command("node", "test.js")),
@@ -56,4 +70,4 @@ with tempfile.TemporaryDirectory() as directory:
         "disk": measure(disk),
         "crypto": measure(lambda: hashlib.sha256(data).digest()),
     }
-    print(json.dumps({"suite": "forge-linux-r1", "median_ns": measurements, "unix_time": int(time.time())}))
+    print(json.dumps({"suite": "forge-linux-r2", "median_ns": measurements, "unix_time": int(time.time())}))

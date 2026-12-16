@@ -280,8 +280,8 @@ No live runner provisioning, JIT delivery or credit holds are active.
   removal and reconnect with webhooks disabled.
 
 **Exit** — With webhooks disabled, discover a newly queued job from zero
-capacity. Use a single test grant and a simulated reservation store to
-exercise acquisition and cancellation. Connect the real ledger in F. Save
+capacity. Use a single test grant and the Phase E reservation store to
+exercise acquisition and cancellation. Connect live execution in F. Save
 redacted fixtures for request and cancellation. Add start and completion
 fixtures in F. If discovery fails, resolve this before relying on it for
 multi-repository fairness.
@@ -289,8 +289,8 @@ multi-repository fairness.
 ### D · Rust supervisor, CLI and warm pool
 
 **Implemented and tested offline.** See the [agent guide](docs/agent.md).
-The benchmark returns raw timings and `credits` reports an unavailable
-ledger until E. Assignment snapshots exercise the local claim lifecycle.
+The benchmark returns guest timings and `credits` reads the linked account
+in E. Assignment snapshots exercise the local claim lifecycle.
 GitHub capacity remains zero until reservation and runner delivery are ready.
 
 - [x] Implement `forge login` with browser approval and revocable tokens,
@@ -336,24 +336,29 @@ standby runner registration or deletion outside the journal.
 
 ### E · Atomic reservations and baseline credits
 
-- [ ] Establish a consistent lock order for accounts by ID, repository,
+**Implemented and tested offline with PostgreSQL.** See the
+[accounting guide](docs/credits.md). The simulated listener exercises
+funded acquisition. Live capacity stays at zero until F. The guest probe
+measures one clone. Multi-slot tests use synthetic calibrations.
+
+- [x] Establish a consistent lock order for accounts by ID, repository,
   device slot and lease. Check leader epoch, session, inventory revision,
   concurrency, template, health and spendable balance in the transaction.
   Refresh and retry after a conflict. Keep network calls outside row locks.
-- [ ] Snapshot benchmark and rate inputs, hold the full authorized ceiling,
+- [x] Snapshot benchmark and rate inputs, hold the full authorized ceiling,
   create the lease and enqueue the next action atomically. Advertise
   the allocation only after commit. A discovery poll by itself neither
   authorizes an acquisition nor creates a hold. Before acquisition, convert
   that grant into a funded reservation or decline the work.
-- [ ] Keep offer, VM startup, registration, runtime and reconciliation
+- [x] Keep offer, VM startup, registration, runtime and reconciliation
   deadlines distinct. Release funding for a confirmed no-start. Keep
   ambiguous physical slots unavailable until removal is confirmed.
   Accounting and VM cleanup may finish in either order.
-- [ ] Use the versioned suite and weights in [PROJECT.md section 6](PROJECT.md#6-compute-credits-and-hybrid-pricing).
+- [x] Use the versioned suite and weights in [PROJECT.md section 6](PROJECT.md#6-compute-credits-and-hybrid-pricing).
   Set the reference machine to 1.0, repeat each component, and retain
   medians. Require calibration at the approved size and concurrency.
   Start with measured FCUs only. Enable historical pricing in H.
-- [ ] Use fixed-point intermediates. Round the hold up to a microcredit
+- [x] Use fixed-point intermediates. Round the hold up to a microcredit
   from authorized minutes times the speed cap. Calculate the final charge
   from confirmed GitHub times, round once, and cap at the hold. Post both
   sides and resolve the hold in one transaction. Track gross usage for

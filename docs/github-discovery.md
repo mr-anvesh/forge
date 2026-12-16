@@ -2,7 +2,7 @@
 
 **Phase C observes jobs. It cannot run them yet.** The Go server can create
 repository-scoped scale sets on GitHub.com and watch demand. It advertises
-zero capacity. Only the tests supply a simulated reservation. No agent
+zero capacity. Only tests enable [funded reservations](credits.md). No agent
 receives a job or a registration credential in this phase.
 
 Use a single server connected to PostgreSQL. By default, the GitHub
@@ -115,5 +115,5 @@ dispatch a manual test job targeting it and observe the queue. Record
 whether GitHub emits messages at zero advertised capacity. Cancel the job
 in GitHub and verify the queued count returns to zero. Confirm both
 architectures, actual permissions, listener reconnect, and installation
-removal. Do not treat this release as a functioning runner. Real reservations,
-job execution and the credit ledger connect in later phases.
+removal. Do not treat this release as a functioning runner. Phase F connects
+live GitHub demand and runner delivery to the credit ledger.

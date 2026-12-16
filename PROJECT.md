@@ -96,10 +96,11 @@ disposable test VMs. Confirm the guest architecture, tool manifest,
 Docker access, DNS, and outbound HTTPS to GitHub before offering slots.
 The host needs Multipass. Docker Desktop is optional.
 
-In [Phase D](docs/agent.md), `benchmark` returns raw guest timings and the
-calibration date. `credits` reports that the ledger is unavailable until
-Phase E. The target design adds normalized scores, checks at the requested
-concurrency and a breakdown of each job's cost.
+The [agent](docs/agent.md) reports guest timing medians, the calibration
+date and the single-clone configuration. [Phase E](docs/credits.md)
+normalizes approved measurements on the server. `credits` shows linked
+account balances. Multi-clone measurements and a user-facing breakdown of
+each job's cost remain future work.
 
 Limits apply to the **whole contribution**, including standby VMs and runtime
 overhead. The example keeps one unused VM ready within a two-slot budget.

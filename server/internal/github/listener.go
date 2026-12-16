@@ -10,8 +10,11 @@ import (
 
 	"github.com/actions/scaleset"
 	"github.com/actions/scaleset/listener"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/mr-anvesh/forge/server/internal/credits"
+	"github.com/mr-anvesh/forge/server/internal/scheduler"
 )
 
 // Grants is the seam for the allocator. A poll may discover demand but only
@@ -59,6 +62,19 @@ func (s *stream) Listen(ctx context.Context, onDemand func(Demand) error) error 
 func (s *stream) Acquire(ctx context.Context, setID int64, ids []int64) ([]int64, error) {
 	if s.set.ID != setID || len(ids) > s.capacity || len(ids) == 0 {
 		return nil, errAccess
+	}
+	// Capacity is only a discovery hint. Require a committed intent even
+	// for callers using the adapter directly.
+	var pending int
+	if err := s.db.QueryRow(ctx, `SELECT count(*) FROM github_requests r
+  JOIN leases l USING(set_id,request_id) JOIN open_holds h ON h.lease_id=l.id
+  JOIN allocator_epoch e ON e.epoch=l.leader_epoch
+  WHERE r.set_id=$1 AND r.request_id=ANY($2) AND r.state='pending' AND r.grant_key IS NOT NULL
+    AND l.removed_at IS NULL AND l.offer_by>clock_timestamp()`, setID, ids).Scan(&pending); err != nil {
+		return nil, err
+	}
+	if pending != len(ids) {
+		return nil, errors.New("acquisition requires current funded leases")
 	}
 	return s.session.AcquireJobs(ctx, ids)
 }
@@ -247,6 +263,25 @@ func (s *stream) resolve(ctx context.Context, requested, got []int64) error {
     WHERE set_id=$1 AND request_id=$2`, s.set.ID, id, accepted[id])
 			if err != nil {
 				return err
+			}
+			if !accepted[id] {
+				// A definite decline before dispatch has neither a VM nor billable
+				// work. An ambiguous network response never enters this transaction.
+				var lease uuid.UUID
+				err = tx.QueryRow(ctx, `SELECT l.id FROM leases l JOIN github_requests r USING(set_id,request_id)
+      WHERE l.set_id=$1 AND l.request_id=$2 AND r.state='declined'`, s.set.ID, id).Scan(&lease)
+				if errors.Is(err, pgx.ErrNoRows) {
+					continue
+				}
+				if err != nil {
+					return err
+				}
+				if _, err = credits.Release(ctx, tx, lease, "no_start"); err != nil {
+					return err
+				}
+				if err = scheduler.ConfirmRemoved(ctx, tx, lease); err != nil {
+					return err
+				}
 			}
 		}
 		return nil

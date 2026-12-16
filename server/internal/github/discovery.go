@@ -48,7 +48,7 @@ type writer interface {
 
 // Both REST and optional webhooks feed this single monotone view of an attempt.
 // Repeated observations refresh the scan timestamp without reopening a job.
-func recordJob(ctx context.Context, db writer, repo int64, j job) error {
+func recordJob(ctx context.Context, db writer, repo int64, j job, rest bool) error {
 	arch := architecture(j.Labels)
 	if arch == "" {
 		return nil
@@ -57,20 +57,22 @@ func recordJob(ctx context.Context, db writer, repo int64, j job) error {
 		return errors.New("invalid workflow job identity")
 	}
 	_, err := db.Exec(ctx, `
- INSERT INTO github_jobs(repository_id,run_id,attempt,job_id,arch,status,conclusion,runner_id,runner_name,started_at,completed_at)
- SELECT $1,$2,$3,$4,$5,$6,nullif($7,''),nullif($8::bigint,0),nullif($9,''),$10,$11
+ INSERT INTO github_jobs(repository_id,run_id,attempt,job_id,arch,status,conclusion,runner_id,runner_name,started_at,completed_at,rest_confirmed)
+ SELECT $1,$2,$3,$4,$5,$6,nullif($7,''),nullif($8::bigint,0),nullif($9,''),$10,$11,$12
  FROM repositories r JOIN installations i ON i.github_id=r.installation_id
  WHERE r.github_id=$1 AND NOT r.access_paused AND i.suspended_at IS NULL
  AND EXISTS(SELECT 1 FROM scale_sets WHERE repository_id=$1 AND arch=$5 AND retired_at IS NULL)
  ON CONFLICT(repository_id,run_id,attempt,job_id) DO UPDATE SET
- status=excluded.status,conclusion=coalesce(excluded.conclusion,github_jobs.conclusion),
+ arch=excluded.arch,status=excluded.status,rest_confirmed=excluded.rest_confirmed,conclusion=coalesce(excluded.conclusion,github_jobs.conclusion),
  runner_id=coalesce(excluded.runner_id,github_jobs.runner_id),
  runner_name=coalesce(excluded.runner_name,github_jobs.runner_name),
  started_at=coalesce(excluded.started_at,github_jobs.started_at),
  completed_at=coalesce(excluded.completed_at,github_jobs.completed_at),checked_at=now()
- WHERE (github_jobs.status<>'completed' OR excluded.status='completed')
+ WHERE (NOT github_jobs.rest_confirmed OR excluded.rest_confirmed)
+ AND (github_jobs.status<>'completed' OR excluded.status='completed')
  AND (github_jobs.status<>'in_progress' OR excluded.status IN ('in_progress','completed'))`,
-		repo, j.RunID, j.Attempt, j.ID, arch, j.Status, j.Conclusion, j.RunnerID, j.RunnerName, j.Started, j.Finished)
+		repo, j.RunID, j.Attempt, j.ID, arch, j.Status, j.Conclusion, j.RunnerID, j.RunnerName, j.Started, j.Finished,
+		rest && j.Status == "completed" && j.Started != nil && j.Finished != nil && j.RunnerID > 0 && j.RunnerName != "" && j.Conclusion != "")
 	return err
 }
 
@@ -140,7 +142,7 @@ func (a *App) scan(ctx context.Context, r Repository, cursor *int) error {
 				return errors.New("GitHub returned a different run attempt")
 			}
 			j.Attempt = v.Attempt
-			if err = recordJob(ctx, a.db, r.ID, j); err != nil {
+			if err = recordJob(ctx, a.db, r.ID, j, true); err != nil {
 				return err
 			}
 		}

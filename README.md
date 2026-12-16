@@ -18,8 +18,11 @@ and reservation system can run jobs. Use a disposable test repository.
 **Phase D** adds [device pairing and the warm VM pool](docs/agent.md).
 The supervisor persists its inventory, recovers after restart and accepts
 local controls offline. VM creation requires explicit `--live` commands.
-The benchmark reports timings. Credit settlement and GitHub runner
-registration remain scheduled for Phases E and F.
+
+**Phase E** adds [atomic reservations and baseline credits](docs/credits.md).
+PostgreSQL tests exercise funded acquisition, settlement and recovery
+using simulated GitHub and device inputs. Live GitHub capacity remains
+zero until Phase F connects runner delivery.
 
 - [PROJECT.md](PROJECT.md) — Architecture proposal
 - [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) — Build order, component contracts, and acceptance tests
@@ -161,7 +164,7 @@ HTTP availability. `GET /readyz` also checks PostgreSQL and returns 503
 when unavailable. Logs go to stderr as JSON. SIGINT and SIGTERM cancel the
 service context, close agent connections, and drain workers before the
 database pool closes. With GitHub enabled the server also supervises REST
-discovery and one scale-set session per active label. The allocator, outbox
+discovery and one scale-set session per active label. Continuous allocation, command delivery
 and VM recovery workers belong to later packages.
 
 ## Verification

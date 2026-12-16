@@ -3,17 +3,18 @@ package github
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/mr-anvesh/forge/server/internal/scheduler"
 )
 
 // DiscoverySlot rotates a single available slot among compatible Forge set IDs.
 // Advertising capacity is not permission to acquire. The reservation callback
 // must approve the specific request in the same transaction as the intent.
-// In Phase C this is wired only to a simulated reservation in integration tests.
 type DiscoverySlot struct {
 	db      *pgxpool.Pool
 	key     string
@@ -89,4 +90,36 @@ func (g *DiscoverySlot) PollComplete(ctx context.Context, s Set) error {
 		g.index = (g.index + 1) % len(g.sets)
 	}
 	return nil
+}
+
+// NewFundedSlot is the single-slot integration for the pilot. Production
+// listeners keep nil grants until they can deliver runners in Phase F.
+func NewFundedSlot(db *pgxpool.Pool, sets []int64, device string, slot, leader int32) (*DiscoverySlot, error) {
+	if device == "" || slot < 0 || slot >= 32 || leader <= 0 {
+		return nil, errors.New("invalid allocator slot")
+	}
+	return NewDiscoverySlot(db, fmt.Sprintf("%s:%d", device, slot), sets,
+		func(ctx context.Context, tx pgx.Tx, s Set, request int64) (bool, error) {
+			// Refresh a stale inventory once. A busy slot or exhausted budget
+			// remains available for consideration on a subsequent poll.
+			var previous scheduler.Candidate
+			for range 2 {
+				c, err := scheduler.Snapshot(ctx, tx, device, slot, leader)
+				if errors.Is(err, pgx.ErrNoRows) {
+					return false, nil
+				}
+				if err != nil {
+					return false, err
+				}
+				if c == previous {
+					return false, nil
+				}
+				previous = c
+				ok, err := scheduler.Reserve(ctx, tx, s.ID, request, c)
+				if err != nil || ok {
+					return ok, err
+				}
+			}
+			return false, nil
+		})
 }

@@ -159,8 +159,15 @@ fn run() -> Result<()> {
         [cmd, live] if cmd == "benchmark" && live == "--live" => {
             let dir = state_dir()?;
             let _lock = supervisor::lock(&dir)?;
-            let data = multipass::benchmark(&mut Local, &dir, forge_benchmark::SCRIPT)?;
-            let metrics = forge_benchmark::validate(&data)?;
+            let (host, data) = multipass::benchmark(&mut Local, &dir, forge_benchmark::SCRIPT)?;
+            let mut metrics = forge_benchmark::validate(&data)?;
+            // The probe uses one qualified clone. Never claim calibration
+            // for a larger pool based on an isolated run.
+            metrics["configuration"] = serde_json::json!({
+                "arch": if host.arch == "aarch64" { "arm64" } else { "x64" },
+                "driver":host.driver,"template":multipass::REVISION,
+                "vcpu":2,"memory_mib":4096,"disk_gib":40,"concurrency":1
+            });
             println!("{}", serde_json::to_string_pretty(&metrics)?);
             Ok(())
         }

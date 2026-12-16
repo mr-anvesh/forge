@@ -77,14 +77,16 @@ def exercise(tmp, server, operator, origin):
     finally:
         stop(login)
     assert (state / "device.json").stat().st_mode & 0o077 == 0
-    assert cli("credits")["device_id"] == device
+    assert cli("credits") == {"device_id": device, "credits": None}
 
     # A Phase B fixture acquired independently of any local VM installation.
     with sqlite3.connect(state / "qualification.sqlite3") as db:
         db.execute("CREATE TABLE instances(name TEXT PRIMARY KEY,revision TEXT,driver TEXT,role TEXT,state TEXT,report TEXT)")
         db.execute("INSERT INTO instances VALUES('forge-base-test','ubuntu-24.04-r1','qemu','candidate','qualified',NULL)")
     (state / "fake.json").write_text(json.dumps({"forge-base-test": "Stopped", "other": "Running"}))
-    assert cli("benchmark", "--live")["median_ns"]["compile"] == 100
+    report = cli("benchmark", "--live")
+    assert report["median_ns"]["compile"] == 100 and report["suite"] == "forge-linux-r2"
+    assert report["configuration"]["concurrency"] == 1 and report["configuration"]["driver"] == "qemu"
     assert json.loads((state / "fake.json").read_text()) == {"forge-base-test": "Stopped", "other": "Running"}
     args = [CLI, "contribute", "--live", "--cpu", "4", "--memory", "10GiB",
             "--disk", "140GiB", "--max-jobs", "2", "--warm-vms", "1"]

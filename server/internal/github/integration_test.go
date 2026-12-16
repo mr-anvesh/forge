@@ -233,7 +233,7 @@ func message(t *testing.T, name string) *scaleset.RunnerScaleSetMessage {
 
 func grant(t *testing.T, a *App, ids ...int64) *DiscoverySlot {
 	t.Helper()
-	slot, err := NewDiscoverySlot(a.db, "slot-one", ids, func(ctx context.Context, tx pgx.Tx, set Set, id int64) (bool, error) { return id == 901, nil })
+	slot, err := NewFundedSlot(a.db, ids, "node", 0, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,9 +241,9 @@ func grant(t *testing.T, a *App, ids ...int64) *DiscoverySlot {
 }
 
 func TestDiscoverAcquireCancelWithoutWebhooks(t *testing.T) {
-	a, remote := newTestApp(t)
+	a, remote, set := funded(t)
+	a.grants = nil
 	ctx := t.Context()
-	set := enableTestSet(t, a)
 	canceled := false
 	queued := fixture(t, "queued")
 	finished := fixture(t, "cancelled-job")
@@ -289,7 +289,7 @@ func TestDiscoverAcquireCancelWithoutWebhooks(t *testing.T) {
 			t.Fatal(ids)
 		}
 		var pending bool
-		if err := a.db.QueryRow(ctx, "SELECT state='pending' AND grant_key='slot-one' FROM github_requests WHERE request_id=901").Scan(&pending); err != nil || !pending {
+		if err := a.db.QueryRow(ctx, "SELECT state='pending' AND grant_key='node:0' FROM github_requests WHERE request_id=901").Scan(&pending); err != nil || !pending {
 			t.Fatal("intent not committed before acquisition", err)
 		}
 		return ids, nil
@@ -313,15 +313,15 @@ func TestDiscoverAcquireCancelWithoutWebhooks(t *testing.T) {
 		t.Fatal(count, err)
 	}
 	if _, err = a.db.Exec(ctx, `INSERT INTO github_requests(set_id,request_id,scale_job_id,run_id,state,grant_key)
- VALUES($1,902,'later',3002,'pending','slot-one')`, set.ID); err != nil {
+ VALUES($1,902,'later',3002,'pending','node:0')`, set.ID); err != nil {
 		t.Fatal("grant leaked after terminal event", err)
 	}
 }
 
 func TestLostAcquisitionIsNotReplayed(t *testing.T) {
-	a, remote := newTestApp(t)
+	a, remote, set := funded(t)
+	a.grants = nil
 	ctx := t.Context()
-	set := enableTestSet(t, a)
 	// A second repo has a distinct local set even if its remote ID is the same.
 	if _, err := a.db.Exec(ctx, `
  INSERT INTO repositories(github_id,installation_id,account_id,full_name,concurrency_limit)

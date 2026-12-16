@@ -53,7 +53,7 @@ func (a *App) webhook(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 			if allowed {
-				return recordJob(ctx, tx, d.Repo.ID, d.Job)
+				return recordJob(ctx, tx, d.Repo.ID, d.Job, false)
 			}
 		case "installation":
 			// Only an authenticated, freshly revalidated operator action restores access.

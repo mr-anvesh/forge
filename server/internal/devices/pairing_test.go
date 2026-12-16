@@ -95,7 +95,7 @@ func TestPairingPoll(t *testing.T) {
 	db := registryDB(t)
 	r := Registry{DB: db, OperatorToken: "test-operator"}
 	token := "Bearer " + strings.Repeat("z", 64)
-	poll := func(want int) {
+	poll := func(want int) string {
 		t.Helper()
 		req := httptest.NewRequest("GET", "/v1/devices/me", nil)
 		req.Header.Set("Authorization", token)
@@ -104,6 +104,7 @@ func TestPairingPoll(t *testing.T) {
 		if w.Code != want {
 			t.Fatalf("poll returned %d, want %d", w.Code, want)
 		}
+		return w.Body.String()
 	}
 	poll(401)
 	req := httptest.NewRequest("POST", "/v1/devices/enroll", strings.NewReader(`{"name":"test-host"}`))
@@ -131,7 +132,21 @@ func TestPairingPoll(t *testing.T) {
 	if w.Code != 200 {
 		t.Fatal("approval failed")
 	}
-	poll(200)
+	if !strings.Contains(poll(200), `"credits":null`) {
+		t.Fatal("unlinked device had a balance")
+	}
+	if _, err := db.Exec(t.Context(), `INSERT INTO accounts(name) VALUES('Linked');
+   UPDATE devices SET account_id=1;
+   INSERT INTO users(github_id) VALUES(123);
+   INSERT INTO memberships VALUES(1,1,'admin');
+   INSERT INTO ledger_transactions(id,kind,debit,credit,amount,actor,reason)
+    VALUES(gen_random_uuid(),'grant',0,1,9007199254741001,1,'test')`); err != nil {
+		t.Fatal(err)
+	}
+	var response struct{ Credits map[string]string }
+	if err := json.Unmarshal([]byte(poll(200)), &response); err != nil || response.Credits["available_microcredits"] != "9007199254741001" || response.Credits["held_microcredits"] != "0" {
+		t.Fatal(response, err)
+	}
 	if _, err := db.Exec(t.Context(), "UPDATE devices SET revoked_at=now()"); err != nil {
 		t.Fatal(err)
 	}
