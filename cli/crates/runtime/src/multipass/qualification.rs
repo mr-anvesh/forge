@@ -119,7 +119,7 @@ impl Guest {
     }
 }
 
-fn check(cmd: &mut impl Executable, name: &str, host: &Host) -> Result<Guest> {
+pub(super) fn check(cmd: &mut impl Executable, name: &str, host: &Host) -> Result<Guest> {
     #[derive(Deserialize)]
     struct Details {
         state: String,
@@ -212,7 +212,7 @@ fn create(
     Ok(name)
 }
 
-fn remove(cmd: &mut impl Executable, name: &str) -> Result<()> {
+pub(super) fn remove(cmd: &mut impl Executable, name: &str) -> Result<()> {
     match inventory(cmd)?.get(name).map(String::as_str) {
         None => return Ok(()),
         Some("Running") => {
@@ -277,6 +277,47 @@ pub fn recover(cmd: &mut impl Executable, state: &Path, clear_missing: Option<&s
         return Ok(());
     }
     cleanup(cmd, &db, None)
+}
+
+/// Benchmark work uses a disposable, journaled probe. No runner registration.
+pub fn benchmark(cmd: &mut impl Executable, state: &Path, script: &str) -> Result<Vec<u8>> {
+    let host = doctor(cmd)?;
+    let db = Journal::open(state, &host)?;
+    if !db.unfinished()?.is_empty() {
+        return Err(Error::Uncertain(
+            "recover unfinished qualification first".into(),
+        ));
+    }
+    let base = super::select_template(cmd, &db, &host)?;
+    let name = create(cmd, &db, &host, Some(&base), false)?;
+    let result = (|| {
+        cmd.invoke(&["start", &name, "--timeout", "90"], BOOT)?;
+        check(cmd, &name, &host)?;
+        let mut file = tempfile::NamedTempFile::new()?;
+        file.write_all(script.as_bytes())?;
+        let path = file.into_temp_path();
+        let src = path
+            .to_str()
+            .ok_or_else(|| Error::Check("invalid benchmark path".into()))?;
+        cmd.invoke(
+            &["transfer", src, &format!("{name}:/tmp/forge-benchmark.py")],
+            NORMAL,
+        )?;
+        exec(cmd, &name, &["chmod", "0644", "/tmp/forge-benchmark.py"])?;
+        exec(
+            cmd,
+            &name,
+            &[
+                "sudo",
+                "-Hu",
+                "runner",
+                "python3",
+                "/tmp/forge-benchmark.py",
+            ],
+        )
+    })();
+    cleanup(cmd, &db, None)?;
+    result
 }
 
 fn exercise(cmd: &mut impl Executable, db: &Journal, report: &mut Report) -> Result<()> {

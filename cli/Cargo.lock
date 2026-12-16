@@ -159,23 +159,36 @@ name = "forge"
 version = "0.1.0"
 dependencies = [
  "forge-agent",
+ "forge-benchmark",
  "forge-runtime",
+ "fs2",
+ "getrandom 0.4.4",
+ "libc",
+ "serde",
  "serde_json",
+ "tempfile",
+ "time",
  "tungstenite",
+ "windows-sys",
 ]
 
 [[package]]
 name = "forge-agent"
 version = "0.1.0"
 dependencies = [
+ "rusqlite",
  "serde",
  "serde_json",
+ "tempfile",
  "time",
 ]
 
 [[package]]
 name = "forge-benchmark"
 version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
 
 [[package]]
 name = "forge-runtime"

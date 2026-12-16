@@ -66,6 +66,10 @@ func run(ctx context.Context, args []string) error {
 
 	agent := &devices.Gateway{DeviceID: cfg.DeviceID, Token: cfg.Token, Sessions: store.Presence{DB: pool}, Now: time.Now}
 	var modules []web.Register
+	if cfg.OperatorToken != "" {
+		agent.Registry = &devices.Registry{DB: pool, OperatorToken: cfg.OperatorToken}
+		modules = append(modules, agent.Registry.Register)
+	}
 	workers := map[string]service.Worker{}
 	if cfg.GitHub != nil {
 		app, err := github.New(*cfg.GitHub, pool)

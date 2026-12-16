@@ -11,16 +11,18 @@ import (
 type Config struct {
 	Addr, DatabaseURL, Token, DeviceID, Cert, Key string
 	GitHub                                        *GitHub
+	OperatorToken                                 string
 }
 
 func Load(env func(string) string, migrateOnly bool) (Config, error) {
 	c := Config{
-		Addr:        env("FORGE_ADDR"),
-		DatabaseURL: env("FORGE_DATABASE_URL"),
-		Token:       env("FORGE_AGENT_TOKEN"),
-		DeviceID:    env("FORGE_DEVICE_ID"),
-		Cert:        env("FORGE_TLS_CERT"),
-		Key:         env("FORGE_TLS_KEY"),
+		Addr:          env("FORGE_ADDR"),
+		DatabaseURL:   env("FORGE_DATABASE_URL"),
+		Token:         env("FORGE_AGENT_TOKEN"),
+		DeviceID:      env("FORGE_DEVICE_ID"),
+		Cert:          env("FORGE_TLS_CERT"),
+		Key:           env("FORGE_TLS_KEY"),
+		OperatorToken: env("FORGE_OPERATOR_TOKEN"),
 	}
 	if c.DatabaseURL == "" {
 		return Config{}, errors.New("set FORGE_DATABASE_URL")
@@ -36,6 +38,9 @@ func Load(env func(string) string, migrateOnly bool) (Config, error) {
 	}
 	if !protocol.ValidID(c.DeviceID) {
 		return Config{}, errors.New("invalid FORGE_DEVICE_ID")
+	}
+	if c.OperatorToken != "" && (len(c.OperatorToken) < 24 || c.OperatorToken == c.Token || strings.ContainsAny(c.OperatorToken, " \t\r\n")) {
+		return Config{}, errors.New("FORGE_OPERATOR_TOKEN must be distinct from the simulator token and at least 24 characters without whitespace")
 	}
 	if len(c.Token) < 16 || strings.ContainsAny(c.Token, " \t\r\n") {
 		return Config{}, errors.New("set FORGE_AGENT_TOKEN to at least 16 characters without whitespace")

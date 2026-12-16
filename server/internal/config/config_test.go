@@ -29,6 +29,21 @@ func TestLoad(t *testing.T) {
 	}
 }
 
+func TestOptionalOperatorToken(t *testing.T) {
+	values := map[string]string{"FORGE_AGENT_TOKEN": "local-simulator-test-token", "FORGE_DATABASE_URL": "local"}
+	env := func(k string) string { return values[k] }
+	for _, invalid := range []string{"short", "some invalid operator token", values["FORGE_AGENT_TOKEN"]} {
+		values["FORGE_OPERATOR_TOKEN"] = invalid
+		if _, err := Load(env, false); err == nil {
+			t.Fatal("invalid operator token accepted")
+		}
+	}
+	values["FORGE_OPERATOR_TOKEN"] = "local-test-operator-credential"
+	if c, err := Load(env, false); err != nil || c.OperatorToken != values["FORGE_OPERATOR_TOKEN"] {
+		t.Fatal("operator token unavailable", err)
+	}
+}
+
 func TestGitHubOptional(t *testing.T) {
 	values := map[string]string{"FORGE_AGENT_TOKEN": "valid-local-token", "FORGE_DATABASE_URL": "local"}
 	env := func(k string) string { return values[k] }

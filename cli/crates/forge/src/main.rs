@@ -1,3 +1,7 @@
+mod control;
+mod login;
+mod supervisor;
+mod transport;
 use forge_agent::{Arch, Body, Frame, MAX_BYTES};
 use forge_runtime::multipass::{self, Local, Mode};
 use std::{
@@ -12,7 +16,8 @@ use tungstenite::{Message, client::IntoClientRequest, protocol::WebSocketConfig}
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
-fn simulate(endpoint: &str, device: String, token: &str) -> Result<()> {
+type Socket = tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<TcpStream>>;
+fn connect(endpoint: &str, token: &str) -> Result<Socket> {
     let mut request = endpoint.into_client_request()?;
     let uri = request.uri();
     let host = uri.host().ok_or("missing host")?.trim_matches(['[', ']']);
@@ -37,8 +42,13 @@ fn simulate(endpoint: &str, device: String, token: &str) -> Result<()> {
     let config = WebSocketConfig::default()
         .max_message_size(Some(MAX_BYTES))
         .max_frame_size(Some(MAX_BYTES));
-    let (mut socket, _) = tungstenite::client_tls_with_config(request, stream, Some(config), None)
+    let (socket, _) = tungstenite::client_tls_with_config(request, stream, Some(config), None)
         .map_err(|_| "WebSocket handshake failed; check endpoint, TLS and agent token")?;
+    Ok(socket)
+}
+
+fn simulate(endpoint: &str, device: String, token: &str) -> Result<()> {
+    let mut socket = connect(endpoint, token)?;
     let mut exchange = |body| -> Result<Body> {
         let frame = Frame {
             v: 1,
@@ -110,6 +120,11 @@ fn state_dir() -> Result<PathBuf> {
 }
 
 const HELP: &str = "forge simulate-heartbeat
+forge login
+forge benchmark --live
+forge contribute --live --cpu N --memory NGiB --disk NGiB --max-jobs N [--warm-vms N] [--ac-only]
+forge status | pause | resume | stop | credits
+forge pool clear-missing --live <exact-name>
 forge doctor
 forge vm qualify --live <storage-volume-path> [--fresh]
 forge vm recover --live [--clear-missing <exact-name>]
@@ -123,6 +138,35 @@ recover removes unfinished, confirmed qualification VMs only.
 fn run() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     match args.as_slice() {
+        [cmd] if cmd == "login" => login::login(),
+        [pool, action, live, name]
+            if pool == "pool" && action == "clear-missing" && live == "--live" =>
+        {
+            let dir = state_dir()?;
+            let _lock = supervisor::lock(&dir)?;
+            let auth = login::Credentials::read(&dir)?;
+            let journal = forge_agent::pool::Journal::open(&dir, &auth.device_id)?;
+            let mut state = journal.load(&auth.device_id)?;
+            let mut runtime = multipass::Runtime::open(Local, &dir)?;
+            state.clear_missing(name, &runtime.inventory()?)?;
+            journal.save(&state)?;
+            Ok(())
+        }
+        [cmd] if cmd == "credits" => login::Credentials::read(&state_dir()?)?.credits(),
+        [cmd] if matches!(cmd.as_str(), "status" | "pause" | "resume" | "stop") => {
+            control::send(&state_dir()?, cmd)
+        }
+        [cmd, live] if cmd == "benchmark" && live == "--live" => {
+            let dir = state_dir()?;
+            let _lock = supervisor::lock(&dir)?;
+            let data = multipass::benchmark(&mut Local, &dir, forge_benchmark::SCRIPT)?;
+            let metrics = forge_benchmark::validate(&data)?;
+            println!("{}", serde_json::to_string_pretty(&metrics)?);
+            Ok(())
+        }
+        [cmd, live, flags @ ..] if cmd == "contribute" && live == "--live" => {
+            supervisor::run(&state_dir()?, supervisor::limits(flags)?)
+        }
         [cmd] if cmd == "simulate-heartbeat" => {
             let endpoint = env::var("FORGE_AGENT_URL")
                 .unwrap_or_else(|_| "ws://127.0.0.1:8080/v1/agent".into());
@@ -145,7 +189,9 @@ fn run() -> Result<()> {
                 [flag] if flag == "--fresh" => Mode::Fresh,
                 _ => return Err(HELP.into()),
             };
-            let report = multipass::qualify(&mut Local, &state_dir()?, Path::new(volume), mode)?;
+            let dir = state_dir()?;
+            let _lock = supervisor::lock(&dir)?;
+            let report = multipass::qualify(&mut Local, &dir, Path::new(volume), mode)?;
             println!("{}", serde_json::to_string_pretty(&report)?);
             Ok(())
         }
@@ -155,7 +201,9 @@ fn run() -> Result<()> {
                 [flag, name] if flag == "--clear-missing" => Some(name.as_str()),
                 _ => return Err(HELP.into()),
             };
-            multipass::recover(&mut Local, &state_dir()?, clear)?;
+            let dir = state_dir()?;
+            let _lock = supervisor::lock(&dir)?;
+            multipass::recover(&mut Local, &dir, clear)?;
             Ok(())
         }
         [cmd] if cmd == "--help" || cmd == "-h" => {

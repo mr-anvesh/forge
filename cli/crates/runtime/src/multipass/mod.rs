@@ -4,7 +4,7 @@ mod process;
 mod qualification;
 
 pub use process::{Executable, Local};
-pub use qualification::{Mode, Report, qualify, recover};
+pub use qualification::{Mode, Report, benchmark, qualify, recover};
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -143,3 +143,75 @@ fn stopped(cmd: &mut impl Executable, name: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests;
+
+fn select_template(
+    cmd: &mut impl Executable,
+    db: &journal::Journal,
+    host: &Host,
+) -> Result<String> {
+    let names = inventory(cmd)?;
+    db.qualified(&host.driver)?
+        .into_iter()
+        .find(|n| names.get(n).is_some_and(|s| s == "Stopped"))
+        .ok_or_else(|| {
+            Error::Check("no stopped qualified template for this driver and revision".into())
+        })
+}
+
+/// Methods for the supervisor's serialized VM worker. Only pass names from
+/// its durable ownership journal. Qualification uses a separate journal.
+pub struct Runtime<C> {
+    cmd: C,
+    host: Host,
+    pub template: String,
+    pub retained: u32,
+}
+
+impl<C: Executable> Runtime<C> {
+    pub fn open(mut cmd: C, dir: &std::path::Path) -> Result<Self> {
+        let host = doctor(&mut cmd)?;
+        let db = journal::Journal::open(dir, &host)?;
+        if !db.unfinished()?.is_empty() {
+            return Err(Error::Uncertain("unfinished qualification".into()));
+        }
+        let template = select_template(&mut cmd, &db, &host)?;
+        let retained = db.retained(&host.driver, &inventory(&mut cmd)?)?;
+        Ok(Self {
+            cmd,
+            host,
+            template,
+            retained,
+        })
+    }
+    pub fn driver(&self) -> &str {
+        &self.host.driver
+    }
+    pub fn inventory(&mut self) -> Result<BTreeMap<String, String>> {
+        inventory(&mut self.cmd)
+    }
+    pub fn clone_guest(&mut self, name: &str) -> Result<()> {
+        stopped(&mut self.cmd, &self.template)?;
+        if self.inventory()?.contains_key(name) {
+            return Err(Error::Uncertain("name collision".into()));
+        }
+        self.cmd.invoke(
+            &["clone", &self.template, "--name", name],
+            Duration::from_secs(300),
+        )?;
+        Ok(())
+    }
+    pub fn boot(&mut self, name: &str) -> Result<()> {
+        self.cmd.invoke(&["start", name, "--timeout", "90"], BOOT)?;
+        Ok(())
+    }
+    pub fn check(&mut self, name: &str) -> Result<()> {
+        qualification::check(&mut self.cmd, name, &self.host).map(|_| ())
+    }
+    pub fn destroy(&mut self, name: &str) -> Result<()> {
+        let suffix = name.strip_prefix("forge-pool-").unwrap_or_default();
+        if suffix.len() != 24 || !suffix.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(Error::Uncertain("invalid pool instance name".into()));
+        }
+        qualification::remove(&mut self.cmd, name)
+    }
+}

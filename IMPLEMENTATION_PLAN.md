@@ -288,25 +288,33 @@ multi-repository fairness.
 
 ### D · Rust supervisor, CLI and warm pool
 
-- [ ] Implement `forge login` with browser approval and revocable tokens,
+**Implemented and tested offline.** See the [agent guide](docs/agent.md).
+The benchmark returns raw timings and `credits` reports an unavailable
+ledger until E. Assignment snapshots exercise the local claim lifecycle.
+GitHub capacity remains zero until reservation and runner delivery are ready.
+
+- [x] Implement `forge login` with browser approval and revocable tokens,
   `doctor` using B, and `benchmark` in a disposable clone. Run the supervisor
   as the Multipass user. Use a user-only Unix socket or Windows named pipe
   for local control so pause and stop work offline.
-- [ ] Add `contribute` limits, `status`, `pause`, `resume`, `stop` and
+- [x] Add `contribute` limits, `status`, `pause`, `resume`, `stop` and
   `credits`. Support `--ac-only` with per-OS power checks. If power state is
   unknown when this flag is set, suspend new work and explain why.
-- [ ] Implement a single serialized inventory loop. Apply the
+- [x] Implement a single serialized inventory loop. Apply the
   [pool policy](PROJECT.md#warm-pool-policy) after startup, heartbeat, claim,
   cleanup, template rotation, power changes and resume. One refill at a
   time. Ready VMs have no credentials, repository assignment or charge.
-- [ ] Reconcile the journal, daemon inventory and outstanding server leases
+- [x] Reconcile the journal, daemon inventory and outstanding server leases
   before offering slots. Claim a ready clone first, then a compatible
   preparing instance, then a vacant slot. Mark it claimed immediately.
   Recheck guest health before JIT. Never return a claimed VM to standby.
-- [ ] Pause and disconnect stop replenishment. Pause and AC loss retire
+- [x] Pause and disconnect stop replenishment. Pause and AC loss retire
   standby VMs and drain running work. Stop terminates owned jobs and idle
   VMs. After wake, check deadlines before scheduling. Quarantine uncertain
   instances until ownership and active jobs are known.
+- [ ] Opt-in host verification after Phase B qualification. Exercise real
+  Multipass, guest benchmarks, power changes and recovery on each target OS,
+  including the Windows named pipe. Record driver and template revisions.
 
 **Two-slot test with one standby VM.** Two full disks and a stopped
 template reserve 120 GiB of a 140 GiB contribution. These states assume

@@ -4,6 +4,7 @@ package devices
 import (
 	"context"
 	"crypto/subtle"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -24,6 +25,7 @@ type Gateway struct {
 	DeviceID string
 	Token    string
 	Sessions Sessions
+	Registry *Registry
 	Now      func() time.Time
 	mu       sync.Mutex
 	active   sync.WaitGroup
@@ -40,9 +42,20 @@ func (g *Gateway) Drain() {
 }
 
 func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	device := g.DeviceID
+	enrolled := false
 	if g.Token == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+g.Token)) != 1 {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
+		if g.Registry == nil {
+			http.Error(w, "unauthorized", 401)
+			return
+		}
+		var err error
+		device, err = g.Registry.identify(r.Context(), bearer(r))
+		if err != nil {
+			http.Error(w, "unauthorized", 401)
+			return
+		}
+		enrolled = true
 	}
 	g.mu.Lock()
 	if g.draining {
@@ -63,18 +76,19 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
-	if err := g.exchange(ctx, conn); err != nil && ctx.Err() == nil {
+	if err := g.exchange(ctx, conn, device, enrolled); err != nil && ctx.Err() == nil {
 		code := websocket.ClosePolicyViolation
 		if !errors.Is(err, protocol.ErrInvalid) && !errors.Is(err, store.ErrStale) {
 			code = websocket.CloseInternalServerErr
-			slog.Warn("agent exchange interrupted", "device", g.DeviceID)
+			slog.Warn("agent exchange interrupted", "device", device)
 		}
 		_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, "session rejected"), time.Now().Add(time.Second))
 	}
 }
 
-func (g *Gateway) exchange(ctx context.Context, c *websocket.Conn) error {
+func (g *Gateway) exchange(ctx context.Context, c *websocket.Conn, device string, enrolled bool) error {
 	var epoch int32
+	synced := !enrolled
 	for {
 		if err := c.SetReadDeadline(time.Now().Add(45 * time.Second)); err != nil {
 			return err
@@ -89,6 +103,24 @@ func (g *Gateway) exchange(ctx context.Context, c *websocket.Conn) error {
 		if kind != websocket.TextMessage {
 			return protocol.ErrInvalid
 		}
+		var header protocol.Header
+		if json.Unmarshal(b, &header) != nil || header.DeviceID != device {
+			return protocol.ErrInvalid
+		}
+		if enrolled && epoch > 0 && header.Type == "inventory" {
+			reply, err := g.Registry.sync(ctx, device, epoch, b)
+			if err != nil {
+				return err
+			}
+			if err = c.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				return err
+			}
+			if err = c.WriteJSON(reply); err != nil {
+				return err
+			}
+			synced = true
+			continue
+		}
 		msg, err := protocol.Decode(b)
 		if err != nil {
 			return err
@@ -96,25 +128,26 @@ func (g *Gateway) exchange(ctx context.Context, c *websocket.Conn) error {
 		var reply any
 		switch m := msg.(type) {
 		case *protocol.Header:
-			if epoch != 0 || m.DeviceID != g.DeviceID {
+			if epoch != 0 || m.DeviceID != device {
 				return protocol.ErrInvalid
 			}
 			epoch, err = g.Sessions.Open(ctx, m.DeviceID)
 			if err != nil {
 				return err
 			}
-			reply = protocol.Welcome{Header: protocol.Header{V: 1, Type: "welcome", DeviceID: g.DeviceID}, SessionEpoch: epoch}
+			reply = protocol.Welcome{Header: protocol.Header{V: 1, Type: "welcome", DeviceID: device}, SessionEpoch: epoch}
 		case *protocol.Heartbeat:
-			if epoch == 0 || m.SessionEpoch != epoch || m.DeviceID != g.DeviceID {
+			if !synced || epoch == 0 || m.SessionEpoch != epoch || m.DeviceID != device {
 				return protocol.ErrInvalid
 			}
 			if err := g.Sessions.Record(ctx, *m, g.Now()); err != nil {
 				return err
 			}
-			slog.Info("heartbeat acknowledged", "device", g.DeviceID, "session_epoch", epoch, "seq", m.Seq)
+			slog.Info("heartbeat acknowledged", "device", device, "session_epoch", epoch, "seq", m.Seq)
 			ack := m.Ack
 			ack.Type = "ack"
 			reply = ack
+			synced = !enrolled
 		default:
 			return protocol.ErrInvalid
 		}

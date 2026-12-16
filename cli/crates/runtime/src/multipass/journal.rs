@@ -75,6 +75,33 @@ impl Journal {
         Ok(format!("{prefix}-{suffix}"))
     }
 
+    pub fn qualified(&self, driver: &str) -> Result<Vec<String>> {
+        let mut stmt = self.db.prepare(
+            "SELECT name FROM instances WHERE state='qualified' AND revision=?1 AND driver=?2 ORDER BY rowid DESC"
+        )?;
+        Ok(stmt
+            .query_map(params![REVISION, driver], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn retained(
+        &self,
+        driver: &str,
+        inventory: &std::collections::BTreeMap<String, String>,
+    ) -> Result<u32> {
+        let mut stmt = self
+            .db
+            .prepare("SELECT name FROM instances WHERE state='qualified' AND driver=?1")?;
+        let names = stmt.query_map([driver], |row| row.get::<_, String>(0))?;
+        let mut count = 0;
+        for name in names {
+            if inventory.contains_key(&name?) {
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
+
     pub fn intent(&self, name: &str, candidate: bool, driver: &str) -> Result<()> {
         let role = if candidate { "candidate" } else { "probe" };
         self.db.execute(

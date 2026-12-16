@@ -70,13 +70,15 @@ tool manifest for each architecture.
 
 ### For a contributor
 
-The proposed CLI lets a contributor set limits for a session.
+The CLI lets a contributor set limits for a session. The live commands
+below assume a [qualified stopped template](images/ubuntu/README.md).
+Run local controls in another terminal while contributing.
 
 ```sh
 forge login
 forge doctor
-forge benchmark
-forge contribute --cpu 6 --memory 12GiB --disk 140GiB \
+forge benchmark --live
+forge contribute --live --cpu 6 --memory 12GiB --disk 140GiB \
   --max-jobs 2 --warm-vms 1 --ac-only
 forge status
 forge credits
@@ -85,17 +87,19 @@ forge resume
 forge stop
 ```
 
-Login pairs this machine with the Forge server using a revocable agent
-credential. The agent opens an outbound authenticated WebSocket over TLS.
-`doctor` checks the Multipass client, local daemon, driver, permissions,
-hardware virtualization, and available resources. Qualify each template
-with a disposable test VM. Confirm the guest architecture, tool manifest,
+Login prints a URL and a single-use approval code. After browser approval,
+the CLI saves a revocable device credential. The agent opens an outbound
+authenticated WebSocket over TLS, with plaintext allowed on numeric loopback.
+`doctor` checks the Multipass client, local daemon, driver, inventory
+access and per-instance purge support. Qualify each template with two
+disposable test VMs. Confirm the guest architecture, tool manifest,
 Docker access, DNS, and outbound HTTPS to GitHub before offering slots.
 The host needs Multipass. Docker Desktop is optional.
 
-`benchmark` runs the reference suite in the configured runtime and reports
-its score and calibration date. Recheck at the requested concurrency before
-offering slots. `credits` explains how each job's cost was calculated.
+In [Phase D](docs/agent.md), `benchmark` returns raw guest timings and the
+calibration date. `credits` reports that the ledger is unavailable until
+Phase E. The target design adds normalized scores, checks at the requested
+concurrency and a breakdown of each job's cost.
 
 Limits apply to the **whole contribution**, including standby VMs and runtime
 overhead. The example keeps one unused VM ready within a two-slot budget.

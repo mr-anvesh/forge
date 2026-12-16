@@ -1,4 +1,5 @@
-//! Phase A wire contract. No GitHub or Multipass side effects.
+//! Forge wire contract and local inventory state machine.
+pub mod pool;
 use serde::{Deserialize, Serialize};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 

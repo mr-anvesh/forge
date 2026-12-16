@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Forge v1 foundation messages",
+  "title": "Forge v1 agent messages",
   "type": "object",
   "required": [
     "v",
@@ -216,9 +216,77 @@
         "max_microcredits"
       ],
       "additionalProperties": false
+    },
+    {
+      "properties": {
+        "v": { "const": 1 },
+        "type": { "const": "inventory" },
+        "device_id": { "$ref": "#/$defs/id" },
+        "session_epoch": { "$ref": "#/$defs/pos" },
+        "template": { "$ref": "#/$defs/id" },
+        "driver": { "$ref": "#/$defs/id" },
+        "power": { "enum": ["ac", "battery", "unknown"] },
+        "accepting": { "type": "boolean" },
+        "limits": {
+          "type": "object",
+          "properties": {
+            "cpu": { "$ref": "#/$defs/limit" },
+            "memory_mib": { "$ref": "#/$defs/limit" },
+            "disk_gib": { "$ref": "#/$defs/limit" },
+            "max_jobs": { "$ref": "#/$defs/limit" },
+            "warm": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+            "ac_only": { "type": "boolean" }
+          },
+          "required": ["cpu", "memory_mib", "disk_gib", "max_jobs", "warm", "ac_only"],
+          "additionalProperties": false
+        },
+        "slots": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "object",
+            "properties": {
+              "slot": { "type": "integer", "minimum": 0, "maximum": 31 },
+              "vm": { "$ref": "#/$defs/id" },
+              "stage": { "enum": ["pending", "starting", "checking", "ready", "retiring", "quarantined"] },
+              "claim": {
+                "type": ["object", "null"],
+                "properties": {
+                  "lease_id": { "$ref": "#/$defs/id" },
+                  "command_id": { "$ref": "#/$defs/id" },
+                  "generation": { "$ref": "#/$defs/pos" },
+                  "deadline": { "type": "integer", "minimum": 1 }
+                },
+                "required": ["lease_id", "command_id", "generation", "deadline"],
+                "additionalProperties": false
+              }
+            },
+            "required": ["slot", "vm", "stage"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": ["session_epoch", "template", "driver", "power", "accepting", "limits", "slots"],
+      "additionalProperties": false
+    },
+    {
+      "properties": {
+        "v": { "const": 1 },
+        "type": { "const": "assignments" },
+        "device_id": { "$ref": "#/$defs/id" },
+        "session_epoch": { "$ref": "#/$defs/pos" },
+        "offers": {
+          "type": "array",
+          "maxItems": 32,
+          "items": { "type": "object", "$ref": "#/oneOf/4" }
+        }
+      },
+      "required": ["session_epoch", "offers"],
+      "additionalProperties": false
     }
   ],
   "$defs": {
+    "limit": { "type": "integer", "minimum": 1, "maximum": 4294967295 },
     "id": {
       "type": "string",
       "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$"

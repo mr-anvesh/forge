@@ -14,7 +14,7 @@ import urllib.request
 ROOT = Path(__file__).resolve().parents[2]
 EXE = ".exe" if os.name == "nt" else ""
 SERVER = ROOT / "server" / ("forge-server" + EXE)
-AGENT = ROOT / "cli/target/debug" / ("forge" + EXE)
+AGENT = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "cli/target")) / "debug" / ("forge" + EXE)
 
 
 def wait_for_listener(process, log):
@@ -94,7 +94,7 @@ def main():
         raise SystemExit("set FORGE_TEST_DATABASE_URL to a disposable PostgreSQL database")
     env = dict(
         {key: value for key, value in os.environ.items()
-         if not key.startswith("FORGE_GITHUB_") and key != "FORGE_BASE_URL"},
+         if not key.startswith("FORGE_GITHUB_") and key not in ("FORGE_BASE_URL", "FORGE_OPERATOR_TOKEN")},
         FORGE_DATABASE_URL=database,
         FORGE_ADDR="127.0.0.1:0",
         FORGE_DEVICE_ID="smoke-" + secrets.token_hex(8),

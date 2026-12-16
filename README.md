@@ -1,6 +1,6 @@
 # Forge
 
-Forge will pool trusted machines on a personal network into a shared set of self-hosted GitHub Actions runners (`forge-linux-x64` and `forge-linux-arm64`). A Go server coordinates capacity and presence, while a Rust agent will manage disposable Ubuntu VMs via Multipass.
+Forge pools trusted machines on a personal network for self-hosted GitHub Actions runners (`forge-linux-x64` and `forge-linux-arm64`). A Go server tracks demand and device inventory. A Rust agent manages disposable Ubuntu VMs via Multipass.
 
 The local Go server supports PostgreSQL migrations, health checks and an
 authenticated heartbeat from a Rust simulator. Start with the
@@ -8,13 +8,18 @@ authenticated heartbeat from a Rust simulator. Start with the
 
 **Phase B** adds a Multipass adapter, an Ubuntu template and an opt-in
 [two-VM qualification procedure](images/ubuntu/README.md). The lifecycle
-has offline tests. Live host compatibility is still pending. The CLI does
-not register a GitHub runner or start a warm pool at this stage.
+has offline tests. Live host compatibility is still pending.
 
 **Phase C** adds [GitHub App setup and demand discovery](docs/github-discovery.md).
 The default stays offline. When configured, the server can create scale
 sets and display queued jobs. It advertises zero capacity until the agent
 and reservation system can run jobs. Use a disposable test repository.
+
+**Phase D** adds [device pairing and the warm VM pool](docs/agent.md).
+The supervisor persists its inventory, recovers after restart and accepts
+local controls offline. VM creation requires explicit `--live` commands.
+The benchmark reports timings. Credit settlement and GitHub runner
+registration remain scheduled for Phases E and F.
 
 - [PROJECT.md](PROJECT.md) — Architecture proposal
 - [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) — Build order, component contracts, and acceptance tests
@@ -25,9 +30,9 @@ and reservation system can run jobs. Use a disposable test repository.
 .
 ├── cli/                  # Rust workspace (edition 2024, toolchain 1.99.1)
 │   └── crates/
-│       ├── agent/        # Protocol v1 frame encoding/decoding and validation
-│       ├── benchmark/    # Host benchmarking crate (placeholder)
-│       ├── forge/        # Heartbeat simulator, doctor and VM commands
+│       ├── agent/        # Protocol v1, pool policy and SQLite journal
+│       ├── benchmark/    # Disposable guest benchmark and result validation
+│       ├── forge/        # CLI, supervisor, local control and transport
 │       └── runtime/      # Multipass adapter, qualification and SQLite journal
 ├── deploy/               # Local Docker Compose & environment template
 ├── images/ubuntu/        # Ubuntu 24.04 cloud-init recipe and qualification guide
@@ -46,6 +51,7 @@ and reservation system can run jobs. Use a disposable test repository.
 - **PostgreSQL** 18, either a dedicated local database or the included
   Docker Compose service (`postgres:18.6-alpine`)
 - **Python** 3.10+ for the restart test, using only the standard library
+- **curl** for device login, credential checks and the supervisor test
 - **Ruby** and **Bash** for the offline Ubuntu recipe check
 
 Use Rustup from `cli/` to pick up the pinned toolchain with rustfmt and
@@ -135,12 +141,18 @@ the values before startup. Do not commit local credentials.
 | `FORGE_DEVICE_ID` | Single authorized simulator identity, default `simulator` on both sides. |
 | `FORGE_AGENT_TOKEN` | Required shared simulator token. Generate a random hex string of at least 16 characters. |
 | `FORGE_AGENT_URL` | Simulator endpoint, default `ws://127.0.0.1:8080/v1/agent`. |
+| `FORGE_OPERATOR_TOKEN` | Optional server secret enabling device approval and revocation. At least 24 characters without whitespace, distinct from the simulator token. |
+| `FORGE_SERVER_URL` | Server origin used by `forge login`. Defaults to `http://127.0.0.1:8080`. |
+| `FORGE_DEVICE_NAME` | Optional enrollment name. Defaults to OS and architecture. |
+| `FORGE_STATE_DIR` | Private agent directory. Defaults to `.forge` under the user home directory. |
+| `FORGE_STORAGE_PATH` | Existing path on the Multipass disk volume for free-space checks. Defaults to the state directory. |
 | `FORGE_TLS_CERT`, `FORGE_TLS_KEY` | Supply both PEM paths to enable HTTPS and WSS. Required outside numeric loopback. |
 | `FORGE_TEST_DATABASE_URL` | Opts into PostgreSQL integration tests. Use a dedicated disposable test database. |
 
 For a LAN listener, use a certificate trusted by the client OS and set
 `FORGE_AGENT_URL` to a matching `wss://` hostname and port. Keep the database
-URL and TLS private key on the server. Device enrollment arrives in Phase D.
+URL, operator token and TLS private key on the server. For enrolled agents
+use the corresponding `https://` origin in `FORGE_SERVER_URL` at login.
 
 `forge-server migrate` applies embedded migrations and exits. `start`
 applies them automatically. Changes to already-applied SQL fail the checksum
@@ -173,11 +185,15 @@ retains its two synthetic sessions so you can inspect them.
 
 ```sh
 export FORGE_TEST_DATABASE_URL="$FORGE_DATABASE_URL"
-(cd server && go test -race -count=1 ./internal/store ./internal/github)
+(cd server && go test -race -count=1 ./internal/store ./internal/github ./internal/devices)
 python3 tests/e2e/heartbeat.py
+python3 tests/e2e/supervisor.py
 ```
 
 The smoke test starts two consecutive servers on ephemeral loopback
 ports, verifies health and token rejection, and expects epochs 1 and 2
-for a fresh device ID. [GitHub Actions](.github/workflows/ci.yml) runs
+for a fresh device ID. The Unix supervisor test uses a fake Multipass
+executable, a temporary state directory and a synthetic enrolled device.
+It exercises approval, inventory, restart, revocation
+and local control with the server stopped. [GitHub Actions](.github/workflows/ci.yml) runs
 the language and integration checks on independent hosted runners.

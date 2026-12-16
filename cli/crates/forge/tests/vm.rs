@@ -3,6 +3,10 @@ use std::process::Command;
 #[test]
 fn mutating_commands_require_explicit_live_opt_in() {
     for args in [
+        &["contribute"][..],
+        &["contribute", "--cpu", "4"][..],
+        &["benchmark"][..],
+        &["pool", "clear-missing", "unrelated"][..],
         &["vm", "qualify"][..],
         &["vm", "qualify", "/"][..],
         &["vm", "qualify", "--live"][..],
