@@ -28,6 +28,11 @@ The server and agent must both enable execution. Tests cover the handoff,
 one-use launch, cleanup and settlement with simulated external services.
 Live GitHub and Multipass acceptance is pending.
 
+**Phase G** adds opt-in [network scheduling and recovery](docs/network.md).
+One allocator shares calibrated slots across repositories and architectures.
+PostgreSQL tests cover competing demand, interruption and leader takeover.
+Live network qualification is pending.
+
 - [PROJECT.md](PROJECT.md) — Architecture proposal
 - [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) — Build order, component contracts, and acceptance tests
 
@@ -154,7 +159,8 @@ the values before startup. Do not commit local credentials.
 | `FORGE_STATE_DIR` | Private agent directory. Defaults to `.forge` under the user home directory. |
 | `FORGE_STORAGE_PATH` | Existing path on the Multipass disk volume for free-space checks. Defaults to the state directory. |
 | `FORGE_TLS_CERT`, `FORGE_TLS_KEY` | Supply both PEM paths to enable HTTPS and WSS. Required outside numeric loopback. |
-| `FORGE_PILOT_SET_ID`, `FORGE_PILOT_DEVICE_ID` | Optional local scale set and paired device for the [runner pilot](docs/pilot.md). Leave both unset for discovery. |
+| `FORGE_PILOT_SET_ID`, `FORGE_PILOT_DEVICE_ID` | Optional local scale set and paired device for the [runner pilot](docs/pilot.md). Leave both unset for discovery or network mode. |
+| `FORGE_NETWORK_SET_IDS` | Comma-separated local scale-set IDs for [network execution](docs/network.md). Mutually exclusive with pilot settings. Unset by default. |
 | `FORGE_TEST_DATABASE_URL` | Opts into PostgreSQL integration tests. Use a dedicated disposable test database. |
 
 For a LAN listener, use a certificate trusted by the client OS and set

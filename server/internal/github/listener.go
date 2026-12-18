@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -27,30 +28,39 @@ type Grants interface {
 }
 
 type stream struct {
-	set      Set
-	client   remote
-	session  session
-	db       *pgxpool.Pool
-	grants   Grants
-	listener *listener.Listener
-	onDemand func(Demand) error
-	capacity int
+	fence
+	network     *allocator
+	set         Set
+	client      remote
+	session     session
+	db          *pgxpool.Pool
+	grants      Grants
+	listener    *listener.Listener
+	onDemand    func(Demand) error
+	capacity    int
+	lastMessage *int
 }
 
 var _ Adapter = (*stream)(nil)
 
 // The SDK acknowledges with a detached context after a successful callback.
 // Limit that final HTTP exchange so a network outage cannot stall shutdown.
-type boundedACK struct{ session }
+type boundedACK struct {
+	session
+	stream *stream
+}
 
 func (c boundedACK) DeleteMessage(ctx context.Context, id int) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
+	if err := pgx.BeginFunc(ctx, c.stream.db, func(tx pgx.Tx) error { return c.stream.check(ctx, tx) }); err != nil {
+		return err
+	}
 	return c.session.DeleteMessage(ctx, id)
 }
 
 func (s *stream) Listen(ctx context.Context, onDemand func(Demand) error) error {
-	l, err := listener.New(boundedACK{s.session}, listener.Config{ScaleSetID: s.set.RemoteID})
+	l, err := listener.New(boundedACK{s.session, s}, listener.Config{ScaleSetID: s.set.RemoteID})
 	if err != nil {
 		return err
 	}
@@ -76,7 +86,12 @@ func (s *stream) Acquire(ctx context.Context, setID int64, ids []int64) ([]int64
 	if pending != len(ids) {
 		return nil, errors.New("acquisition requires current funded leases")
 	}
-	return s.session.AcquireJobs(ctx, ids)
+	if err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error { return s.check(ctx, tx) }); err != nil {
+		return nil, err
+	}
+	call, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	return s.session.AcquireJobs(call, ids)
 }
 
 // JIT is deliberately not called by discovery. Phase F invokes it after
@@ -103,6 +118,16 @@ func (s *stream) Scale(ctx context.Context, m *scaleset.RunnerScaleSetMessage) e
 	if err != nil {
 		return err
 	}
+	if s.network != nil {
+		ids, err = s.network.intents(ctx, s)
+		if err != nil {
+			return err
+		}
+		// An intent may have been funded on a different listener's pass
+		// while this session was in a long poll.
+		s.capacity = max(s.capacity, len(ids))
+		s.network.notify()
+	}
 	if len(ids) > 0 {
 		// A transport failure leaves the intent pending across restarts.
 		// Only subsequent GitHub evidence can release its grant.
@@ -119,7 +144,18 @@ func (s *stream) Scale(ctx context.Context, m *scaleset.RunnerScaleSetMessage) e
 			return err
 		}
 	}
-	if s.grants != nil {
+	if s.network != nil && slices.Contains(s.network.ids, s.set.ID) {
+		// One discovery hint beyond existing commitments. A poll grants no
+		// execution rights and cannot spend funds.
+		err := s.db.QueryRow(ctx, `SELECT least(2147483647,assigned::bigint+greatest(discover::int,
+ (SELECT count(*) FROM leases l JOIN pilot_runs p ON p.lease_id=l.id
+ WHERE l.set_id=s.id AND p.authorized_at IS NULL AND p.withdrawn_at IS NULL AND l.removed_at IS NULL)))
+ FROM scale_sets s WHERE s.id=$1`, s.set.ID).Scan(&s.capacity)
+		if err != nil {
+			return err
+		}
+		s.listener.SetMaxRunners(s.capacity)
+	} else if s.grants != nil {
 		if s.capacity > 0 && (m == nil || m.MessageID != listener.InitialMessageID) {
 			if err = s.grants.PollComplete(ctx, s.set); err != nil {
 				return err
@@ -141,6 +177,9 @@ func (s *stream) Scale(ctx context.Context, m *scaleset.RunnerScaleSetMessage) e
 func (s *stream) observe(ctx context.Context, m *scaleset.RunnerScaleSetMessage) ([]int64, error) {
 	var intent []int64
 	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		if err := s.check(ctx, tx); err != nil {
+			return err
+		}
 		var assigned int
 		err := tx.QueryRow(ctx, `SELECT s.assigned FROM scale_sets s JOIN repositories r ON s.repository_id=r.github_id
      JOIN installations i ON r.installation_id=i.github_id
@@ -153,7 +192,8 @@ func (s *stream) observe(ctx context.Context, m *scaleset.RunnerScaleSetMessage)
 		if err != nil {
 			return err
 		}
-		if m == nil || m.Statistics == nil {
+		stale := m != nil && s.lastMessage != nil && m.MessageID <= *s.lastMessage
+		if stale || m == nil || m.Statistics == nil {
 			if _, err = tx.Exec(ctx, "UPDATE scale_sets SET last_poll_at=now() WHERE id=$1", s.set.ID); err != nil {
 				return err
 			}
@@ -162,7 +202,8 @@ func (s *stream) observe(ctx context.Context, m *scaleset.RunnerScaleSetMessage)
 			}
 		} else {
 			assigned = m.Statistics.TotalAssignedJobs
-			if _, err = tx.Exec(ctx, `UPDATE scale_sets SET last_poll_at=now(),assigned=$2,running=$3 WHERE id=$1`, s.set.ID, assigned, m.Statistics.TotalRunningJobs); err != nil {
+			if _, err = tx.Exec(ctx, `UPDATE scale_sets SET last_poll_at=now(),waiting_since=CASE WHEN $2>assigned OR $4>available THEN coalesce(waiting_since,now()) ELSE waiting_since END,
+ assigned=$2,running=$3,available=$4,observed_epoch=$5,stats_at=now() WHERE id=$1`, s.set.ID, assigned, m.Statistics.TotalRunningJobs, m.Statistics.TotalAvailableJobs, s.allocator); err != nil {
 				return err
 			}
 		}
@@ -209,6 +250,9 @@ func (s *stream) observe(ctx context.Context, m *scaleset.RunnerScaleSetMessage)
 				}
 			}
 		}
+		if stale && s.network != nil {
+			return nil
+		}
 		for _, e := range m.JobAvailableMessages {
 			if e == nil {
 				continue
@@ -216,8 +260,18 @@ func (s *stream) observe(ctx context.Context, m *scaleset.RunnerScaleSetMessage)
 			if err := save(e.JobMessageBase, "available", 0, "", ""); err != nil {
 				return err
 			}
-			if s.grants == nil || len(intent)+assigned >= s.capacity ||
-				(len(e.RequestLabels) > 0 && architecture(e.RequestLabels) != s.set.Arch) {
+			if len(e.RequestLabels) > 0 && architecture(e.RequestLabels) != s.set.Arch {
+				continue
+			}
+			if s.network != nil {
+				_, err := tx.Exec(ctx, `UPDATE github_requests SET available_epoch=$5,available_until=now()+interval '1 minute'
+ WHERE set_id=$1 AND request_id=$2 AND state='available' AND scale_job_id=$3 AND run_id=$4`, s.set.ID, e.RunnerRequestID, e.JobID, e.WorkflowRunID, s.fence.listener)
+				if err != nil {
+					return err
+				}
+				continue
+			}
+			if s.grants == nil || len(intent)+assigned >= s.capacity {
 				continue
 			}
 			var state string
@@ -243,6 +297,10 @@ func (s *stream) observe(ctx context.Context, m *scaleset.RunnerScaleSetMessage)
 		}
 		return nil
 	})
+	if err == nil && m != nil && (s.lastMessage == nil || m.MessageID > *s.lastMessage) {
+		id := m.MessageID
+		s.lastMessage = &id
+	}
 	return intent, err
 }
 
@@ -258,6 +316,9 @@ func (s *stream) resolve(ctx context.Context, requested, got []int64) error {
 		accepted[id] = true
 	}
 	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		if err := s.check(ctx, tx); err != nil {
+			return err
+		}
 		for _, id := range requested {
 			_, err := tx.Exec(ctx, `UPDATE github_requests SET acquire_result=$3,updated_at=now(),
     state=CASE WHEN state<>'pending' THEN state WHEN $3 THEN 'acquired' ELSE 'declined' END
@@ -270,7 +331,7 @@ func (s *stream) resolve(ctx context.Context, requested, got []int64) error {
 				// work. An ambiguous network response never enters this transaction.
 				var lease uuid.UUID
 				err = tx.QueryRow(ctx, `SELECT l.id FROM leases l JOIN github_requests r USING(set_id,request_id)
-      WHERE l.set_id=$1 AND l.request_id=$2 AND r.state='declined'`, s.set.ID, id).Scan(&lease)
+      WHERE l.set_id=$1 AND l.request_id=$2 AND r.state='declined' AND l.removed_at IS NULL`, s.set.ID, id).Scan(&lease)
 				if errors.Is(err, pgx.ErrNoRows) {
 					continue
 				}
@@ -293,6 +354,12 @@ func (s *stream) resolve(ctx context.Context, requested, got []int64) error {
 }
 
 func (a *App) listenOnce(ctx context.Context, set Set) error {
+	return a.own(ctx, set.ID, func(ctx context.Context, epoch int64) error {
+		return a.listenSession(ctx, set, epoch)
+	})
+}
+
+func (a *App) listenSession(ctx context.Context, set Set, epoch int64) error {
 	client, err := a.reconcile(ctx, set)
 	if err != nil {
 		return err
@@ -310,7 +377,10 @@ func (a *App) listenOnce(ctx context.Context, set Set) error {
 			slog.Warn("scale set session cleanup failed", "set", set.ID)
 		}
 	}()
-	stream := stream{set: set, client: client, session: c, db: a.db, grants: a.grants}
+	stream := stream{set: set, client: client, session: c, db: a.db, grants: a.grants, network: a.network, fence: fence{set: set.ID, listener: epoch}}
+	if a.network != nil {
+		stream.allocator = a.network.allocator
+	}
 	if p, ok := a.grants.(*Pilot); ok && p.set.ID == set.ID {
 		return stream.Listen(ctx, func(Demand) error { p.notify(); return nil })
 	}
@@ -331,15 +401,17 @@ func (a *App) listen(ctx context.Context, set Set) {
 		if time.Since(started) > time.Minute {
 			delay = time.Second
 		}
+		wait := jitter(delay)
 		var rate *scaleset.RateLimitError
 		if errors.As(err, &rate) {
-			delay = max(time.Minute, rate.RetryAfter)
+			a.api.throttle(err)
+			wait = max(time.Minute, rate.RetryAfter) + jitter(time.Second)
 		}
-		slog.Warn("scale set listener reconnecting", "set", set.ID, "delay", delay, "cause", fmt.Sprintf("%T", err))
+		slog.Warn("scale set listener reconnecting", "set", set.ID, "delay", wait, "cause", fmt.Sprintf("%T", err))
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(delay):
+		case <-time.After(wait):
 		}
 	}
 }

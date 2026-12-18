@@ -27,6 +27,10 @@ const oauthRoot = "https://github.com/login/oauth"
 const pageSize = 100
 const maxPages = 5
 
+// Long polls have their own dedicated sessions. Bound shorter API work
+// across all repositories so a burst of completions cannot exhaust sockets.
+var apiCalls = make(chan struct{}, 8)
+
 var (
 	errAccess   = errors.New("installation, permissions or repository access unavailable")
 	errConflict = errors.New("runner label conflict or scale set ownership mismatch")
@@ -59,13 +63,14 @@ func (i installation) allowed() bool {
 }
 
 type App struct {
-	cfg    config.GitHub
-	db     *pgxpool.Pool
-	api    *rest
-	sets   func(Repository) (remote, error)
-	grants Grants // nil until there is a funded execution path
-	auth   browser
-	wake   chan struct{}
+	cfg     config.GitHub
+	db      *pgxpool.Pool
+	api     *rest
+	sets    func(Repository) (remote, error)
+	grants  Grants // nil until there is a funded execution path
+	network *allocator
+	auth    browser
+	wake    chan struct{}
 }
 
 type rest struct {
@@ -102,8 +107,26 @@ type apiError int
 
 func (e apiError) Error() string { return fmt.Sprintf("GitHub returned HTTP %d", e) }
 
+func (a *rest) throttle(err error) {
+	var limit *scaleset.RateLimitError
+	if errors.As(err, &limit) {
+		until := time.Now().Add(max(time.Minute, limit.RetryAfter))
+		a.mu.Lock()
+		if until.After(a.resume) {
+			a.resume = until
+		}
+		a.mu.Unlock()
+	}
+}
+
 // Never include tokens, OAuth codes, response bodies or signed URLs in errors.
 func (a *rest) request(ctx context.Context, token, endpoint string, body, out any) error {
+	select {
+	case apiCalls <- struct{}{}:
+		defer func() { <-apiCalls }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 	a.mu.Lock()
 	limited := time.Now().Before(a.resume)
 	a.mu.Unlock()

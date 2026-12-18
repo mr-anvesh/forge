@@ -440,21 +440,26 @@ label changed to prove the intended developer experience.
 
 ### G · Fair scheduling, backpressure and recovery
 
-- [ ] Make one allocator responsible for all repositories and architectures.
+**Implemented and tested offline.** See [network setup and verification](docs/network.md).
+The two-repository PostgreSQL fixtures use simulated devices and GitHub
+sessions. Live matrix execution, host interruption and cold startup p95
+remain acceptance checks.
+
+- [x] Make one allocator responsible for all repositories and architectures.
   Use PostgreSQL advisory locks on dedicated connections for the allocator
   and each listener. Increment a persistent epoch on takeover. On lock
   loss, cease new decisions and fence writes from the previous owner.
-- [ ] Build two pure functions, one for [DRF allocation](PROJECT.md#5-two-stage-scheduling)
+- [x] Build two pure functions, one for [DRF allocation](PROJECT.md#5-two-stage-scheduling)
   and one for placement. Snapshot a common resource denominator. Count
   each active reservation through cleanup once. Unclaimed warm VMs consume
   local capacity without adding a repository share. Reject infeasible
   architectures, stale inventory, unhealthy nodes, missing benchmarks,
   expired offers and insufficient budgets before ranking.
-- [ ] Normalize each placement input to 0–1. Default unknown reliability
+- [x] Normalize each placement input to 0–1. Default unknown reliability
   to neutral. Record the input values and tie-break for every selection.
   Use observed host interruptions, residual resource fit, warm readiness,
   network measurements and recent service relative to offered capacity.
-- [ ] Implement bounded retries with jitter, per-node boot limits, and
+- [x] Implement bounded retries with jitter, per-node boot limits, and
   throttling for GitHub rate limits. Run reconciliation at startup,
   reconnect, periodically, and on state changes. Make a received job
   completion terminal for that attempt even if queued events arrive later.

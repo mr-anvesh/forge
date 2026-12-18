@@ -229,6 +229,10 @@ pub fn run(dir: &Path, limits: Limits, allow_jobs: bool) -> Result<()> {
         libc::signal(libc::SIGTERM, interrupt as *const () as libc::sighandler_t);
     }
     let mut inflight = false;
+    // The VM worker is serial. A ready guest may receive its one-use
+    // credential while a different guest is booting. Keep it in RAM only.
+    let mut launches = std::collections::VecDeque::new();
+    let mut last_probe = None::<String>;
     let mut inspect = false;
     let mut first_connection = true;
     let mut last_sync = None::<Instant>;
@@ -334,10 +338,12 @@ pub fn run(dir: &Path, limits: Limits, allow_jobs: bool) -> Result<()> {
                     last_sync = None;
                 }
                 Event::Offline => {
+                    launches.clear();
                     p.online = false;
                     last_sync = None;
                 }
                 Event::Revoked => {
+                    launches.clear();
                     p.stop = true;
                     stop = true;
                     last_sync = None;
@@ -360,14 +366,10 @@ pub fn run(dir: &Path, limits: Limits, allow_jobs: bool) -> Result<()> {
                         }
                     }
                     if let Some(launch) = launch
-                        && !inflight
-                        && let [offer] = offers.as_slice()
-                        && let Some(remaining) =
-                            pool.begin_launch(&p, offer, &launch.command_id, &launch.vm, now)
+                        && let Some(offer) = offers.into_iter().find(|o| matches!(&o.body, Body::Offer{command_id,..} if *command_id==launch.command_id))
+                        && launches.len() < limits.max_jobs as usize
                     {
-                        journal.save(&pool)?;
-                        worker.send(Work::Launch(launch, remaining))?;
-                        inflight = true;
+                        launches.push_back((offer,launch));
                     }
                     dirty = true;
                 }
@@ -398,6 +400,15 @@ pub fn run(dir: &Path, limits: Limits, allow_jobs: bool) -> Result<()> {
             dirty = true;
         }
         pool.maintain(&p, now);
+        while !inflight && let Some((offer, launch)) = launches.pop_front() {
+            if let Some(remaining) =
+                pool.begin_launch(&p, &offer, &launch.command_id, &launch.vm, now)
+            {
+                journal.save(&pool)?;
+                worker.send(Work::Launch(launch, remaining))?;
+                inflight = true;
+            }
+        }
         let action = if !inflight && (stop || Instant::now() >= retry) {
             pool.next(&p, random_name)
         } else {
@@ -416,8 +427,18 @@ pub fn run(dir: &Path, limits: Limits, allow_jobs: bool) -> Result<()> {
         }
         if !inflight
             && Instant::now() >= next_runner_probe
-            && let Some(vm) = pool.slots.values().find(|vm| vm.stage == Stage::Running)
+            && let Some(vm) = pool
+                .slots
+                .values()
+                .filter(|vm| vm.stage == Stage::Running)
+                .min_by_key(|vm| {
+                    (
+                        last_probe.as_ref().is_some_and(|last| vm.name <= *last),
+                        &vm.name,
+                    )
+                })
         {
+            last_probe = Some(vm.name.clone());
             worker.send(Work::Probe(vm.name.clone()))?;
             inflight = true;
         }

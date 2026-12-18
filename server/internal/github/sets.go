@@ -224,6 +224,7 @@ func (a *App) reconcile(ctx context.Context, s Set) (remote, error) {
 	check, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	if err = s.verify(check, c); err != nil {
+		a.api.throttle(err)
 		return nil, fmt.Errorf("verify set %d: %w", s.ID, err)
 	}
 	return c, nil

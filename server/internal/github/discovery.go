@@ -104,18 +104,21 @@ func (a *App) scan(ctx context.Context, r Repository, cursor *int) error {
 	if err = rows.Err(); err != nil {
 		return err
 	}
-	// A short pilot job can finish between scans and fall off the recent
+	// A short job can finish between scans and fall off the recent
 	// list. Target its actual assigned run and include all rerun attempts.
-	var runID int64
-	err = a.db.QueryRow(ctx, `SELECT x.run_id FROM pilot_runs p JOIN leases l ON l.id=p.lease_id
+	targets, err := a.db.Query(ctx, `SELECT x.run_id FROM pilot_runs p JOIN leases l ON l.id=p.lease_id
       JOIN open_holds h ON h.lease_id=l.id JOIN github_requests x ON x.set_id=l.set_id
        AND x.runner_id=p.runner_id AND x.runner_name=l.runner_name
       WHERE l.repository_id=$1 AND x.state IN ('running','completed')
-      ORDER BY l.reserved_at LIMIT 1`, r.ID).Scan(&runID)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+      GROUP BY x.run_id ORDER BY min(l.reserved_at) LIMIT 4`, r.ID)
+	if err != nil {
 		return err
 	}
-	if runID > 0 {
+	ids, err := pgx.CollectRows(targets, pgx.RowTo[int64])
+	if err != nil {
+		return err
+	}
+	for _, runID := range ids {
 		jobs, err := pages[job](ctx, a.api, token, fmt.Sprintf("%s/%d/jobs?filter=all", prefix, runID), "jobs", maxPages)
 		if err != nil && !errors.Is(err, errLimit) && !errors.Is(err, apiError(404)) {
 			return err

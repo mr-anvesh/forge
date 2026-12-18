@@ -295,7 +295,7 @@
         }
       },
       "if": { "required": ["launch"] },
-      "then": { "properties": { "offers": { "minItems": 1, "maxItems": 1 } } },
+      "then": { "properties": { "offers": { "minItems": 1 } } },
       "required": ["session_epoch", "offers"],
       "additionalProperties": false
     }

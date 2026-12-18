@@ -176,10 +176,8 @@ fn run() -> Result<()> {
         [cmd, live, flags @ ..] if cmd == "contribute" && live == "--live" => {
             let allow_jobs = flags.iter().any(|s| s == "--allow-jobs");
             let limits = supervisor::limits(flags)?;
-            if allow_jobs && (limits.max_jobs != 1 || limits.warm > 1) {
-                return Err(
-                    "the runner pilot requires --max-jobs 1 and at most one standby".into(),
-                );
+            if allow_jobs && (limits.max_jobs > 8 || limits.warm > limits.max_jobs) {
+                return Err("execution supports up to eight jobs and one standby per slot".into());
             }
             supervisor::run(&state_dir()?, limits, allow_jobs)
         }

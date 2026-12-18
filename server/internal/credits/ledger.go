@@ -125,7 +125,7 @@ type Resolution struct {
 	Charged, Released int64
 }
 
-func Settle(ctx context.Context, db *pgxpool.Pool, lease uuid.UUID, job Attempt) (Resolution, error) {
+func Settle(ctx context.Context, db beginner, lease uuid.UUID, job Attempt) (Resolution, error) {
 	return resolve(ctx, db, lease, "usage", &job)
 }
 

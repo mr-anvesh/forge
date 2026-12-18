@@ -1,5 +1,4 @@
-// Package scheduler converts a single discovery grant into a funded lease.
-// Candidate ranking across devices belongs to the multi-node allocator.
+// Package scheduler ranks network demand and commits funded reservations.
 package scheduler
 
 import (
@@ -18,6 +17,7 @@ type Candidate struct {
 	Device                string
 	Slot, Leader, Session int32
 	Revision, Calibration int64
+	NetworkMode           bool
 }
 
 // Snapshot selects the current inventory for a preselected physical slot.
@@ -30,9 +30,9 @@ func Snapshot(ctx context.Context, tx pgx.Tx, device string, slot, leader int32)
 	return c, err
 }
 
-// Reserve runs in the listener's transaction, after locking the set and
-// request. A false result declines acquisition. The listener must persist
-// the pending intent before committing and call GitHub only after commit.
+// Reserve locks the set, optional acquisition request, accounts and slot.
+// A zero request is reserved for an already assigned network deficit.
+// The caller commits the outbox in this transaction before contacting GitHub.
 func Reserve(ctx context.Context, tx pgx.Tx, set, request int64, c Candidate) (bool, error) {
 	if c.Slot < 0 || c.Slot >= 32 || c.Revision <= 0 {
 		return false, nil
@@ -49,13 +49,19 @@ func reserve(ctx context.Context, tx pgx.Tx, set, request int64, c Candidate) er
 	var arch string
 	err := tx.QueryRow(ctx, `SELECT r.account_id,d.account_id,r.github_id,s.arch
     FROM scale_sets s JOIN repositories r ON r.github_id=s.repository_id
-    JOIN github_requests g ON g.set_id=s.id JOIN devices d ON d.id=$3
+    JOIN devices d ON d.id=$3
     JOIN allocator_epoch e ON e.epoch=$4
-    WHERE s.id=$1 AND g.request_id=$2 AND g.state='available' AND s.retired_at IS NULL
+    WHERE s.id=$1 AND s.retired_at IS NULL
       AND d.account_id IS NOT NULL AND r.account_id>0
-    FOR SHARE OF e FOR UPDATE OF s,g`, set, request, c.Device, c.Leader).Scan(&payer, &contributor, &repo, &arch)
+    AND ($2::bigint>0 OR $5) AND (NOT $5 OR owns_worker(0,e.owner_pid)) FOR SHARE OF e FOR UPDATE OF s`, set, request, c.Device, c.Leader, c.NetworkMode).Scan(&payer, &contributor, &repo, &arch)
 	if err != nil {
 		return err
+	}
+	if request != 0 {
+		if err = tx.QueryRow(ctx, `SELECT request_id FROM github_requests WHERE set_id=$1 AND request_id=$2 AND state='available'
+ AND grant_key IS NULL AND (NOT $3 OR available_until>clock_timestamp()) FOR UPDATE`, set, request, c.NetworkMode).Scan(&request); err != nil {
+			return err
+		}
 	}
 	if err = credits.LockAccounts(ctx, tx, payer, contributor); err != nil {
 		return err
@@ -79,6 +85,8 @@ func reserve(ctx context.Context, tx pgx.Tx, set, request int64, c Candidate) er
 	var funded bool
 	err = tx.QueryRow(ctx, `SELECT a.balance-a.held >= $3 AND b.limit_microcredits-p.spent-p.held >= $3
       AND (SELECT count(*) FROM leases WHERE repository_id=$2 AND removed_at IS NULL)<$4
+    AND (SELECT count(*) FROM leases l JOIN credit_holds h ON h.lease_id=l.id WHERE h.payer=$1 AND l.removed_at IS NULL)
+         <(SELECT concurrency_limit FROM accounts WHERE id=$1)
     FROM account_balances a, budgets b JOIN repository_spending p USING(repository_id)
     WHERE a.id=$1 AND b.repository_id=$2`, payer, repo, hold, concurrency).Scan(&funded)
 	if err != nil {
@@ -96,6 +104,8 @@ func reserve(ctx context.Context, tx pgx.Tx, set, request int64, c Candidate) er
     WHERE d.id=$1 AND d.session_epoch=$2 AND s.inventory_revision=$3 AND s.inventory_seq=s.last_seq
       AND d.account_id=$4 AND d.calibration_id=$5 AND d.revoked_at IS NULL AND d.token_hash IS NOT NULL
       AND s.last_seen_at BETWEEN clock_timestamp()-interval '45 seconds' AND clock_timestamp()
+      AND (NOT $10 OR (s.inventory->>'runner'='true' AND
+      (s.inventory#>>'{limits,ac_only}' IS DISTINCT FROM 'true' OR s.inventory->>'power'='ac')))
       AND s.inventory->>'accepting'='true' AND b.arch=$6 AND s.heartbeat->>'arch'=b.arch
       AND s.inventory->>'template'=b.template AND s.heartbeat->>'template'=b.template
       AND s.inventory->>'driver'=b.driver AND s.heartbeat->>'driver'=b.driver
@@ -106,10 +116,10 @@ func reserve(ctx context.Context, tx pgx.Tx, set, request int64, c Candidate) er
       AND (s.inventory#>>'{limits,disk_gib}')::bigint >= b.disk_gib*(1+b.concurrency)
       AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(s.inventory->'slots') v
         WHERE v->>'stage'='quarantined' OR ((v->>'slot')::int=$7
-          AND (v->>'stage'<>'ready' OR v->>'claim' IS NOT NULL)))
+          AND ((v->>'stage'<>'ready' AND NOT ($10 AND v->>'stage' IN ('pending','starting','checking'))) OR v->>'claim' IS NOT NULL)))
       AND b.measured_at<=clock_timestamp() AND b.valid_until>clock_timestamp()
       AND p.model=$8 AND p.suite=$9
-    FOR UPDATE OF d,s`, c.Device, c.Session, c.Revision, contributor, c.Calibration, arch, c.Slot, pricing.Version, pricing.Suite).
+    FOR UPDATE OF d,s`, c.Device, c.Session, c.Revision, contributor, c.Calibration, arch, c.Slot, pricing.Version, pricing.Suite, c.NetworkMode).
 		Scan(&terms.Suite, &terms.Reference, &terms.Device)
 	if err != nil {
 		return err
@@ -144,11 +154,14 @@ func reserve(ctx context.Context, tx pgx.Tx, set, request int64, c Candidate) er
 	}
 	offer := now.Add(time.Minute)
 	startup := offer.Add(5 * time.Minute)
+	if c.NetworkMode {
+		startup = offer.Add(90 * time.Second)
+	}
 	register := startup.Add(2 * time.Minute)
 	runtime := register.Add(time.Duration(terms.RuntimeSeconds) * time.Second)
 	_, err = tx.Exec(ctx, `INSERT INTO leases(id,set_id,request_id,repository_id,device_id,slot,generation,
     leader_epoch,session_epoch,inventory_revision,runner_name,reserved_at,offer_by,startup_by,register_by,runtime_by,reconcile_by)
-    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
+    VALUES($1,$2,nullif($3::bigint,0),$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
 		id, set, request, repo, c.Device, c.Slot, generation, c.Leader, c.Session, c.Revision, "forge-"+id.String(),
 		now, offer, startup, register, runtime, runtime.Add(time.Hour))
 	if err != nil {

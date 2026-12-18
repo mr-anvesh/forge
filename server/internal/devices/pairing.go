@@ -20,9 +20,11 @@ import (
 )
 
 type Registry struct {
-	DB            *pgxpool.Pool
-	OperatorToken string
-	Dispatch      func(context.Context, string, int32) (*protocol.Offer, *protocol.Launch, error)
+	InventoryChanged func()
+	DB               *pgxpool.Pool
+	OperatorToken    string
+	Network          func(context.Context, string, int32) ([]protocol.Offer, *protocol.Launch, error)
+	Dispatch         func(context.Context, string, int32) (*protocol.Offer, *protocol.Launch, error)
 }
 
 func (r *Registry) Register(mux *http.ServeMux) {
@@ -256,23 +258,23 @@ func validateInventory(buf []byte, id string, epoch int32) error {
 	return nil
 }
 
-func (r *Registry) sync(ctx context.Context, id string, epoch int32, buf []byte) (any, error) {
+func (r *Registry) sync(ctx context.Context, id string, epoch int32, buf []byte, roundTrip *int64) (any, error) {
 	if err := validateInventory(buf, id, epoch); err != nil {
 		return nil, err
 	}
 	// The ready exchange can include remote ownership checks and JIT.
 	timeout := 5 * time.Second
-	if r.Dispatch != nil {
+	if r.Dispatch != nil || r.Network != nil {
 		timeout = 25 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	var raw []byte
 	err := r.DB.QueryRow(ctx, `
- UPDATE device_sessions s SET inventory=$3::jsonb,inventory_revision=s.inventory_revision+1,
+ UPDATE device_sessions s SET inventory=$3::jsonb,round_trip_ms=$4,inventory_revision=s.inventory_revision+1,
     inventory_seq=s.last_seq::bigint+1 FROM devices d
  WHERE d.id=$1 AND d.session_epoch=$2 AND d.revoked_at IS NULL AND s.device_id=d.id AND s.session_epoch=$2
- RETURNING (SELECT coalesce(jsonb_agg(offer ORDER BY slot),'[]') FROM device_assignments WHERE device_id=$1)`, id, epoch, buf).Scan(&raw)
+ RETURNING (SELECT coalesce(jsonb_agg(offer ORDER BY slot),'[]') FROM device_assignments WHERE device_id=$1)`, id, epoch, buf, roundTrip).Scan(&raw)
 	if err != nil {
 		return nil, err
 	}
@@ -291,7 +293,19 @@ func (r *Registry) sync(ctx context.Context, id string, epoch int32, buf []byte)
 		offers = append(offers, *offer)
 	}
 	snapshot := map[string]any{"type": "assignments", "v": 1, "device_id": id, "session_epoch": epoch}
-	if r.Dispatch != nil && len(offers) == 0 {
+	if r.Network != nil {
+		if len(offers) != 0 {
+			return nil, protocol.ErrInvalid
+		}
+		var launch *protocol.Launch
+		offers, launch, err = r.Network(ctx, id, epoch)
+		if err != nil {
+			return nil, err
+		}
+		if launch != nil {
+			snapshot["launch"] = launch
+		}
+	} else if r.Dispatch != nil && len(offers) == 0 {
 		offer, launch, err := r.Dispatch(ctx, id, epoch)
 		if err != nil {
 			return nil, err

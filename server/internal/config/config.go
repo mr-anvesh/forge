@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -67,6 +68,18 @@ func Load(env func(string) string, migrateOnly bool) (Config, error) {
 			return Config{}, errors.New("pilot requires a positive FORGE_PILOT_SET_ID, enrolled FORGE_PILOT_DEVICE_ID, GitHub and FORGE_OPERATOR_TOKEN")
 		}
 		c.GitHub.PilotSet, c.GitHub.PilotDevice = id, device
+	}
+	if raw := env("FORGE_NETWORK_SET_IDS"); raw != "" {
+		if c.GitHub == nil || c.OperatorToken == "" || c.GitHub.PilotSet != 0 {
+			return Config{}, errors.New("network execution requires GitHub and FORGE_OPERATOR_TOKEN, with pilot settings unset")
+		}
+		for _, part := range strings.Split(raw, ",") {
+			id, err := strconv.ParseInt(strings.TrimSpace(part), 10, 64)
+			if err != nil || id <= 0 || slices.Contains(c.GitHub.NetworkSets, id) {
+				return Config{}, errors.New("FORGE_NETWORK_SET_IDS requires distinct positive set IDs")
+			}
+			c.GitHub.NetworkSets = append(c.GitHub.NetworkSets, id)
+		}
 	}
 	return c, nil
 }

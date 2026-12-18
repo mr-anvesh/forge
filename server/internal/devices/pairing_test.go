@@ -185,7 +185,7 @@ func TestAssignmentSnapshot(t *testing.T) {
 	}
 	snapshot := func(n int) {
 		t.Helper()
-		res, err := r.sync(ctx, "node-04", 12, []byte(exampleInventory))
+		res, err := r.sync(ctx, "node-04", 12, []byte(exampleInventory), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -206,7 +206,7 @@ func TestAssignmentSnapshot(t *testing.T) {
 	if _, err = db.Exec(ctx, "UPDATE devices SET revoked_at=now()"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = r.sync(ctx, "node-04", 12, []byte(exampleInventory)); err == nil {
+	if _, err = r.sync(ctx, "node-04", 12, []byte(exampleInventory), nil); err == nil {
 		t.Fatal("accepted revoked session")
 	}
 }

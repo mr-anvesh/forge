@@ -14,6 +14,7 @@ type GitHub struct {
 	OperatorID                                              int64
 	PilotSet                                                int64
 	PilotDevice                                             string
+	NetworkSets                                             []int64
 }
 
 func githubConfig(env func(string) string) (*GitHub, error) {
@@ -25,7 +26,7 @@ func githubConfig(env func(string) string) (*GitHub, error) {
 		WebhookSecret: env("FORGE_GITHUB_WEBHOOK_SECRET"),
 	}
 	id := env("FORGE_GITHUB_OPERATOR_ID")
-	if c == (GitHub{}) && id == "" {
+	if c.ClientID == "" && c.ClientSecret == "" && c.KeyFile == "" && c.BaseURL == "" && c.WebhookSecret == "" && id == "" {
 		return nil, nil
 	}
 	operator, err := strconv.ParseInt(id, 10, 64)

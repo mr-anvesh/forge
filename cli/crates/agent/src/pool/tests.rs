@@ -338,3 +338,30 @@ fn launch_once_and_retire_after_exit_or_interrupted_start() {
         }
     }
 }
+
+#[test]
+fn network_launch_targets_only_the_selected_claim() {
+    let mut pool = Pool::default();
+    let p = policy();
+    let a = offer(0, "a");
+    let b = offer(1, "b");
+    let snapshot = [a.clone(), b.clone()];
+    assert!(Pool::validate_snapshot(&snapshot, "device", 1));
+    assert!(pool.reconcile(&snapshot));
+    for (frame, name) in [(&a, "first"), (&b, "second")] {
+        pool.claim(&p, frame, 1, NOW, || name.into()).unwrap();
+        for _ in 0..3 {
+            let action = pool.next(&p, never).unwrap();
+            pool.complete(&action, true);
+        }
+    }
+    assert!(pool.begin_launch(&p, &a, "cmd-b", "second", NOW).is_none());
+    assert!(pool.begin_launch(&p, &b, "cmd-b", "second", NOW).is_some());
+    pool.runner_status("second", true);
+    assert_eq!(pool.slots[&0].stage, Stage::Ready);
+    assert_eq!(pool.slots[&1].stage, Stage::Running);
+    assert!(pool.reconcile(std::slice::from_ref(&b)));
+    assert_eq!(pool.slots[&0].stage, Stage::Retiring);
+    assert_eq!(pool.slots[&1].stage, Stage::Running);
+    assert!(pool.begin_launch(&p, &b, "cmd-b", "second", NOW).is_none());
+}

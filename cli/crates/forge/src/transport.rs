@@ -70,7 +70,7 @@ fn session(c: &Credentials, tx: &mpsc::Sender<Event>) -> Result<()> {
         let (reply, rx) = mpsc::channel();
         tx.send(Event::Inventory(session_epoch, reply))?;
         let (inventory, mut heartbeat) = rx.recv_timeout(Duration::from_secs(5))?;
-        let pilot = inventory["runner"] == true;
+        let execution = inventory["runner"] == true;
         let snapshot: Assignments = serde_json::from_str(&exchange(&mut socket, inventory)?)
             .map_err(|_| "invalid assignment snapshot")?;
         if snapshot.kind != "assignments"
@@ -83,7 +83,7 @@ fn session(c: &Credentials, tx: &mpsc::Sender<Event>) -> Result<()> {
         let offers = snapshot.offers;
         if !Pool::validate_snapshot(&offers, id, session_epoch)
             || snapshot.launch.as_ref().is_some_and(|launch| {
-                !pilot || !matches!(offers.as_slice(),[Frame {body:Body::Offer{command_id,..},..}] if *command_id == launch.command_id)
+                !execution || !offers.iter().any(|f| matches!(&f.body,Body::Offer{command_id,..} if *command_id == launch.command_id))
             })
         {
             return Err("invalid offer".into());
@@ -97,7 +97,7 @@ fn session(c: &Credentials, tx: &mpsc::Sender<Event>) -> Result<()> {
         }
         tx.send(Event::Sync(session_epoch, offers, snapshot.launch))?;
         // Report short-lived startup and teardown transitions promptly.
-        thread::sleep(Duration::from_secs(if pilot { 3 } else { 15 }));
+        thread::sleep(Duration::from_secs(if execution { 3 } else { 15 }));
     }
     Ok(())
 }

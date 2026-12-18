@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // One operator, short-lived in-memory GitHub user sessions. Only opaque
@@ -128,14 +130,15 @@ type status struct {
 	Name, Arch       string
 	Queued, Assigned int
 	Paused           bool
-	LastPoll         string
+	LastPoll, Wait   string
 }
 
 func (a *App) statuses(ctx context.Context) ([]status, error) {
 	rows, err := a.db.Query(ctx, `SELECT s.id,r.full_name,s.arch,
   (SELECT count(*) FROM github_jobs j WHERE j.repository_id=r.github_id AND j.arch=s.arch AND j.status='queued'),
   s.assigned,r.access_paused OR i.suspended_at IS NOT NULL,
-  coalesce(to_char(s.last_poll_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS'), 'Waiting')
+  coalesce(to_char(s.last_poll_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS'), 'Waiting'),
+ coalesce(s.wait_reason||' since '||to_char(s.waiting_since AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS'),'')
  FROM scale_sets s JOIN repositories r ON r.github_id=s.repository_id
  JOIN installations i ON i.github_id=r.installation_id
  WHERE s.retired_at IS NULL AND r.full_name IS NOT NULL ORDER BY 1,2`)
@@ -146,7 +149,7 @@ func (a *App) statuses(ctx context.Context) ([]status, error) {
 	var result []status
 	for rows.Next() {
 		var x status
-		if err := rows.Scan(&x.ID, &x.Name, &x.Arch, &x.Queued, &x.Assigned, &x.Paused, &x.LastPoll); err != nil {
+		if err := rows.Scan(&x.ID, &x.Name, &x.Arch, &x.Queued, &x.Assigned, &x.Paused, &x.LastPoll, &x.Wait); err != nil {
 			return nil, err
 		}
 		result = append(result, x)
@@ -222,11 +225,13 @@ func (a *App) setup(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_ = setupPage.Execute(w, struct {
-		Repos []Repository
-		Sets  []status
-		CSRF  string
-		Pilot *pilotStatus
-	}{repos, sets, s.csrf, pilot})
+		Repos     []Repository
+		Sets      []status
+		CSRF      string
+		Pilot     *pilotStatus
+		Network   []int64
+		Operation uuid.UUID
+	}{repos, sets, s.csrf, pilot, a.cfg.NetworkSets, uuid.New()})
 }
 
 var setupPage = template.Must(template.New("github").Parse(`<!doctype html>
@@ -237,7 +242,7 @@ body{font:16px/1.55 system-ui;color:#182630;background:#f7f9fa;margin:5vh auto;p
 </style></head><body>
 <header><strong>Forge / GitHub Actions</strong><form method="post" action="/github/logout"><input type="hidden" name="csrf" value="{{.CSRF}}"><button>Sign out</button></form></header>
 <h1>GitHub Actions</h1>
-{{with .Pilot}}
+{{if .Pilot}}{{with .Pilot}}
 <h2>Single-slot pilot · {{.Repo}}</h2>
 <p><code>forge-linux-{{.Arch}}</code> on {{.Device}} · <a href="/devices">Pair or revoke a device</a></p>
 <p>Available {{.Available}} · Held {{.Held}} · Remaining budget {{.Budget}} (microcredits)<br>Calibration expires (UTC) {{.ValidUntil}}</p>
@@ -256,11 +261,30 @@ body{font:16px/1.55 system-ui;color:#182630;background:#f7f9fa;margin:5vh auto;p
 <textarea name="report" rows="5" aria-label="Benchmark JSON" required></textarea>
 <label>Cumulative budget in whole credits <input name="credits" type="number" min="1" max="1000000" required></label>
 <button name="action" value="calibrate" class="primary">Approve and set budget</button></form>
+{{end}}{{else if .Network}}
+<h2>Network execution</h2>
+<p>Enabled set IDs {{range .Network}}<code>{{.}}</code> {{end}} · <a href="/devices">Pair or revoke a device</a></p>
+<form method="post" action="/github/pilot">
+<input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="operation" value="{{.Operation}}">
+<label>Funding set <select name="set">{{range .Network}}<option>{{.}}</option>{{end}}</select></label>
+<label>Whole credits <input name="credits" type="number" min="1" max="1000000" required></label>
+<label>Reason <input name="reason" maxlength="200" required></label>
+<button name="action" value="grant">Grant credits</button></form>
+<h2>Approve a contributor and repository budget</h2>
+<p>All eligible devices running with <code>--allow-jobs</code> can serve any enabled set of their architecture. The first approved benchmark becomes the network reference. Approval can start jobs immediately.</p>
+<form method="post" action="/github/pilot">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<label>Set <select name="set">{{range .Network}}<option>{{.}}</option>{{end}}</select></label>
+<label>Device ID <input name="device" required></label>
+<label>Repository concurrency <input name="limit" type="number" min="1" max="32" value="1" required></label>
+<label>Cumulative budget in whole credits <input name="credits" type="number" min="1" max="1000000" required></label>
+<textarea name="report" rows="5" aria-label="Benchmark JSON" placeholder="Paste benchmark JSON for this device and concurrency" required></textarea>
+<button name="action" value="calibrate" class="primary">Approve and set budget</button></form>
 {{else}}
 <p>Discovery is active. This configuration advertises zero runner capacity and cannot execute jobs. Use a test repository and cancel test jobs in GitHub after checking the queue.</p>{{end}}
 <h2>Repository scale sets</h2>
-{{if .Sets}}<section><table><thead><tr><th>Set ID</th><th>Repository</th><th>Label</th><th>Queued</th><th>Assigned</th><th>Last poll (UTC)</th></tr></thead>
-<tbody>{{range .Sets}}<tr><td>{{.ID}}</td><td>{{.Name}}</td><td><code>forge-linux-{{.Arch}}</code></td><td>{{.Queued}}</td><td>{{.Assigned}}</td><td>{{if .Paused}}Access paused{{else}}{{.LastPoll}}{{end}}</td></tr>{{end}}</tbody></table></section>
+{{if .Sets}}<section><table><thead><tr><th>Set ID</th><th>Repository</th><th>Label</th><th>Queued</th><th>Assigned</th><th>Last poll (UTC)</th><th>Waiting (UTC)</th></tr></thead>
+<tbody>{{range .Sets}}<tr><td>{{.ID}}</td><td>{{.Name}}</td><td><code>forge-linux-{{.Arch}}</code></td><td>{{.Queued}}</td><td>{{.Assigned}}</td><td>{{if .Paused}}Access paused{{else}}{{.LastPoll}}{{end}}</td><td>{{.Wait}}</td></tr>{{end}}</tbody></table></section>
 {{else}}<p>No scale sets enabled yet.</p>{{end}}
 <h2>Enable discovery</h2>
 <p>Enabling creates a repository-scoped scale set on GitHub. Install the Forge App with Administration read and write, Actions read and Metadata read. Only repository admins can enable it.</p>

@@ -89,6 +89,8 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (g *Gateway) exchange(ctx context.Context, c *websocket.Conn, device string, enrolled bool) error {
 	var epoch int32
 	synced := !enrolled
+	var sent time.Time
+	var roundTrip *int64
 	for {
 		if err := c.SetReadDeadline(time.Now().Add(45 * time.Second)); err != nil {
 			return err
@@ -108,13 +110,14 @@ func (g *Gateway) exchange(ctx context.Context, c *websocket.Conn, device string
 			return protocol.ErrInvalid
 		}
 		if enrolled && epoch > 0 && header.Type == "inventory" {
-			reply, err := g.Registry.sync(ctx, device, epoch, b)
+			reply, err := g.Registry.sync(ctx, device, epoch, b, roundTrip)
 			if err != nil {
 				return err
 			}
 			if err = c.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
 				return err
 			}
+			sent = time.Now()
 			if err = c.WriteJSON(reply); err != nil {
 				return err
 			}
@@ -140,8 +143,17 @@ func (g *Gateway) exchange(ctx context.Context, c *websocket.Conn, device string
 			if !synced || epoch == 0 || m.SessionEpoch != epoch || m.DeviceID != device {
 				return protocol.ErrInvalid
 			}
+			// Enrolled agents immediately answer the assignment snapshot with
+			// a heartbeat. Measure that round trip, excluding JIT and DB time.
+			if enrolled {
+				ms := time.Since(sent).Milliseconds()
+				roundTrip = &ms
+			}
 			if err := g.Sessions.Record(ctx, *m, g.Now()); err != nil {
 				return err
+			}
+			if enrolled && g.Registry.InventoryChanged != nil {
+				g.Registry.InventoryChanged()
 			}
 			slog.Info("heartbeat acknowledged", "device", device, "session_epoch", epoch, "seq", m.Seq)
 			ack := m.Ack

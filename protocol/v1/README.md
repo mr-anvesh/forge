@@ -23,7 +23,7 @@ the second. Inventory claim deadlines are Unix seconds.
 
 Use the [device credential](../../docs/agent.md#pair-a-device) as a bearer
 token. After `hello` and `welcome`, repeat the following exchange every
-15 seconds. Agents opting into the one-slot runner pilot set `runner: true`
+15 seconds. Agents opting into job execution set `runner: true`
 in inventory and exchange snapshots every three seconds.
 
 1. The agent sends `inventory` with the current session epoch. The server
@@ -33,6 +33,8 @@ in inventory and exchange snapshots every three seconds.
 2. The server returns `assignments` with the complete list of active
    `offer` objects for the device. Each offer has the current session epoch.
    A pilot offer requires an assigned GitHub request and a funded lease.
+   Network offers require funded capacity within the assigned count for
+   the scale set. Each snapshot carries at most one offer per slot.
 3. The agent sends the matching aggregate `heartbeat` and waits for `ack`
    before applying the snapshot. Quarantined slots count as retiring in
    the aggregate. Missing or invalid replies suspend refill. An explicit
@@ -61,15 +63,15 @@ lease or command IDs, stale epochs, or slots outside 0–31.
 
 A slot with a matching claim and stage `ready` reports guest readiness
 after a fresh health check. The server can attach one optional `launch`
-object to an assignments reply containing exactly one offer. Its
-`command_id` must match that offer, `vm` must match the owned guest, and
+object to an assignments reply containing one or more offers. Its
+`command_id` must match exactly one offer, `vm` must match the owned guest, and
 `jit_config` contains a one-use base64 credential. Never log the reply or
 save it to either journal. Only act after the matching heartbeat ack.
 
 The agent persists `launching` before handing the credential to the VM
 worker and reports `running` after bootstrap. Both stages require a claim.
 A repeated offer preserves the claim and never implies another launch.
-An empty snapshot withdraws the offer. After verified removal, subsequent
+Omitting an offer from a complete snapshot withdraws it. After verified removal, subsequent
 inventory must omit the old VM and claim. An expired or declined offer
 cannot issue a credential without a valid claim. See [pilot recovery](../../docs/pilot.md).
 

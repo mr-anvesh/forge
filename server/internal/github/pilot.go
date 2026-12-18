@@ -17,11 +17,13 @@ import (
 // and one numbered slot. No configuration means discovery only.
 type Pilot struct {
 	*DiscoverySlot
-	app    *App
-	set    Set
-	device string
-	leader int32
-	wake   chan struct{}
+	app     *App
+	set     Set
+	device  string
+	leader  int32
+	wake    chan struct{}
+	network *allocator
+	id      uuid.UUID
 }
 
 func (a *App) StartPilot(ctx context.Context) (*Pilot, error) {
@@ -34,7 +36,7 @@ func (a *App) StartPilot(ctx context.Context) (*Pilot, error) {
  WHERE s.id=$1 AND s.retired_at IS NULL AND d.token_hash IS NOT NULL AND d.revoked_at IS NULL
  AND m.role='admin' AND u.github_id=$3 AND r.concurrency_limit=1
  AND NOT EXISTS (SELECT 1 FROM pilot_runs p JOIN leases l ON l.id=p.lease_id
- WHERE p.retired_at IS NULL AND (l.set_id<>s.id OR p.device_id<>d.id))`, a.cfg.PilotSet, p.device, a.cfg.OperatorID).
+ WHERE p.retired_at IS NULL AND (p.network OR l.set_id<>s.id OR p.device_id<>d.id))`, a.cfg.PilotSet, p.device, a.cfg.OperatorID).
 		Scan(&s.ID, &s.RemoteID, &s.Repo.ID, &s.Repo.Name, &s.Repo.Installation, &s.Arch, &p.leader)
 	if err != nil {
 		return nil, errors.New("pilot requires one owned scale set, an enrolled device and no other active pilot")
@@ -71,7 +73,7 @@ func (p *Pilot) Capacity(ctx context.Context, s Set) (int, error) {
 		return 0, nil
 	}
 	var ok bool
-	err := p.db.QueryRow(ctx, pilotCapacity, p.device, p.leader, s.Arch, s.ID).Scan(&ok)
+	err := p.app.db.QueryRow(ctx, pilotCapacity, p.device, p.leader, s.Arch, s.ID).Scan(&ok)
 	if err != nil {
 		return 0, err
 	}
@@ -136,8 +138,8 @@ func (p *Pilot) Run(ctx context.Context) error {
 }
 
 // The immutable offer and command ID serve as the transactional outbox.
-// Always return the same binding after a lost response. Only an explicit
-// assigned request can create it, never a count or an acquisition result.
+// Always return the same binding after a lost response. Network offers
+// also require authorization against the current assigned deficit.
 type runState struct {
 	id                                                               uuid.UUID
 	offer                                                            *protocol.Offer
@@ -145,12 +147,25 @@ type runState struct {
 	session                                                          int32
 	valid, expired, startupExpired, registerExpired, hardExpired     bool
 	launched, delivered, withdrawn, seen, absent, matched, accepting bool
-	running, finished, uncertain                                     bool
+	running, finished, uncertain, confirmed                          bool
+}
+
+func (p *Pilot) transaction(ctx context.Context, fn func(pgx.Tx) error) error {
+	return pgx.BeginFunc(ctx, p.app.db, func(tx pgx.Tx) error {
+		if p.network != nil {
+			if err := p.network.check(ctx, tx); err != nil {
+				return err
+			}
+		}
+		return fn(tx)
+	})
 }
 
 func (p *Pilot) state(ctx context.Context, tx pgx.Tx) (runState, error) {
 	var r runState
-	err := tx.QueryRow(ctx, `SELECT l.id,p.offer,p.command_id::text,l.runner_name,coalesce(p.vm,''),g.state,
+	err := tx.QueryRow(ctx, `SELECT l.id,p.offer,p.command_id::text,l.runner_name,coalesce(p.vm,''),CASE WHEN g.state='completed' AND (p.launch_intent_at IS NULL OR s.assigned=0) THEN 'completed'
+ WHEN $9 AND p.authorized_at IS NOT NULL THEN 'assigned'
+ WHEN $9 AND g.state='assigned' THEN 'waiting' ELSE coalesce(g.state,'waiting') END,
  coalesce(v.slot->>'stage',''),coalesce(v.slot->>'vm',''),l.session_epoch,
  (l.leader_epoch=$3 AND e.epoch=$3 AND d.session_epoch=l.session_epoch AND dslt.generation=l.generation
  AND d.revoked_at IS NULL AND d.token_hash IS NOT NULL AND d.calibration_id=h.calibration_id
@@ -160,7 +175,7 @@ func (p *Pilot) state(ctx context.Context, tx pgx.Tx) (runState, error) {
  WHERE m.account_id=h.payer AND u.github_id=$8 AND m.role='admin')
  AND s.github_id=$4 AND repo.installation_id=$5 AND repo.full_name=$6 AND s.arch=$7
  AND l.removed_at IS NULL AND EXISTS(SELECT 1 FROM open_holds WHERE lease_id=l.id)) IS TRUE,
- now()>=l.offer_by, now()>=l.startup_by,now()>=l.register_by,now()>=l.runtime_by,
+ now()>=l.offer_by, now()>=l.startup_by,(now()>=l.register_by AND p.started_at IS NULL),now()>=l.runtime_by,
  p.launch_intent_at IS NOT NULL,p.delivery_at IS NOT NULL,p.withdrawn_at IS NOT NULL,
  p.withdrawal_seen_at IS NOT NULL,
  NOT EXISTS(SELECT 1 FROM jsonb_array_elements(ds.inventory->'slots') item
@@ -169,27 +184,29 @@ func (p *Pilot) state(ctx context.Context, tx pgx.Tx) (runState, error) {
  AND v.slot->'claim'->>'generation'=l.generation::text AND v.slot->'claim'->>'deadline'=floor(extract(epoch FROM l.runtime_by))::bigint::text
  AND (p.vm IS NULL OR v.slot->>'vm'=p.vm)) IS TRUE,
  (ds.last_seen_at BETWEEN now()-interval '45 seconds' AND now() AND ds.inventory->>'accepting'='true'
- AND ds.inventory->>'runner'='true' AND ds.inventory#>>'{limits,max_jobs}'='1'
- AND ds.inventory#>>'{limits,warm}' IN ('0','1') AND ds.heartbeat->>'arch'=c.arch AND c.arch=s.arch
+ AND ds.inventory->>'runner'='true' AND (ds.inventory#>>'{limits,max_jobs}')::bigint=c.concurrency
+ AND ($9 OR (c.concurrency=1 AND ds.inventory#>>'{limits,warm}' IN ('0','1')))
+ AND ds.heartbeat->>'arch'=c.arch AND c.arch=s.arch
  AND ds.inventory->>'driver'=c.driver AND ds.inventory->>'template'=c.template
  AND ds.heartbeat->>'driver'=c.driver AND ds.heartbeat->>'template'=c.template
- AND ds.heartbeat->>'capacity'='1' AND c.valid_until>now()
- AND jsonb_array_length(ds.inventory->'slots')<=1) IS TRUE,
+ AND (ds.heartbeat->>'capacity')::int BETWEEN l.slot+1 AND c.concurrency AND c.valid_until>now()
+ AND jsonb_array_length(ds.inventory->'slots')<=c.concurrency) IS TRUE,
  EXISTS(SELECT 1 FROM github_requests x WHERE x.set_id=l.set_id AND x.runner_name=l.runner_name
  AND x.runner_id=p.runner_id AND x.state='running'),
  EXISTS(SELECT 1 FROM github_requests x WHERE x.set_id=l.set_id AND x.runner_name=l.runner_name
  AND x.runner_id=p.runner_id AND x.state='completed'),
- (p.launch_intent_at IS NOT NULL AND p.delivery_at IS NULL AND p.launch_intent_at<now()-interval '30 seconds')
- FROM pilot_runs p JOIN leases l ON l.id=p.lease_id JOIN github_requests g USING(set_id,request_id)
+ (p.launch_intent_at IS NOT NULL AND p.delivery_at IS NULL AND p.launch_intent_at<now()-interval '30 seconds'),
+ (NOT $9 OR (s.observed_epoch=$3 AND owns_worker(s.id,s.listener_pid) AND s.assigned>0)) IS TRUE
+ FROM pilot_runs p JOIN leases l ON l.id=p.lease_id LEFT JOIN github_requests g USING(set_id,request_id)
  JOIN scale_sets s ON s.id=l.set_id JOIN repositories repo ON repo.github_id=l.repository_id
  JOIN installations i ON i.github_id=repo.installation_id JOIN credit_holds h ON h.lease_id=l.id
  JOIN calibrations c ON c.id=h.calibration_id JOIN devices d ON d.id=l.device_id
  JOIN device_slots dslt ON dslt.device_id=d.id AND dslt.slot=l.slot CROSS JOIN allocator_epoch e
  LEFT JOIN device_sessions ds ON ds.device_id=d.id AND ds.session_epoch=d.session_epoch
- LEFT JOIN LATERAL (SELECT item AS slot FROM jsonb_array_elements(ds.inventory->'slots') item WHERE item->>'slot'='0') v ON true
- WHERE p.retired_at IS NULL AND l.set_id=$1 AND p.device_id=$2 AND l.device_id=p.device_id AND l.slot=0
- FOR UPDATE OF p`, p.set.ID, p.device, p.leader, p.set.RemoteID, p.set.Repo.Installation, p.set.Repo.Name, p.set.Arch, p.app.cfg.OperatorID).
-		Scan(&r.id, &r.offer, &r.command, &r.runner, &r.vm, &r.state, &r.stage, &r.name, &r.session, &r.valid, &r.expired, &r.startupExpired, &r.registerExpired, &r.hardExpired, &r.launched, &r.delivered, &r.withdrawn, &r.seen, &r.absent, &r.matched, &r.accepting, &r.running, &r.finished, &r.uncertain)
+ LEFT JOIN LATERAL (SELECT item AS slot FROM jsonb_array_elements(ds.inventory->'slots') item WHERE item->>'slot'=l.slot::text) v ON true
+ WHERE p.retired_at IS NULL AND l.set_id=$1 AND p.device_id=$2 AND l.device_id=p.device_id AND (CASE WHEN $9 THEN l.id=$10 ELSE l.slot=0 END)
+ FOR UPDATE OF p`, p.set.ID, p.device, p.leader, p.set.RemoteID, p.set.Repo.Installation, p.set.Repo.Name, p.set.Arch, p.app.cfg.OperatorID, p.network != nil, p.id).
+		Scan(&r.id, &r.offer, &r.command, &r.runner, &r.vm, &r.state, &r.stage, &r.name, &r.session, &r.valid, &r.expired, &r.startupExpired, &r.registerExpired, &r.hardExpired, &r.launched, &r.delivered, &r.withdrawn, &r.seen, &r.absent, &r.matched, &r.accepting, &r.running, &r.finished, &r.uncertain, &r.confirmed)
 	return r, err
 }
 
@@ -198,9 +215,9 @@ func (p *Pilot) offer(ctx context.Context, tx pgx.Tx, r *runState) error {
 	o.Header = protocol.Header{V: 1, Type: "offer", DeviceID: p.device}
 	o.SessionEpoch = r.session
 	var expires, deadline time.Time
-	err := tx.QueryRow(ctx, `SELECT l.generation,l.offer_by,l.runtime_by,h.quote_id::text,h.amount,c.arch,c.template,c.vcpu,c.memory_mib,c.disk_gib
+	err := tx.QueryRow(ctx, `SELECT l.slot,l.generation,l.offer_by,l.runtime_by,h.quote_id::text,h.amount,c.arch,c.template,c.vcpu,c.memory_mib,c.disk_gib
  FROM leases l JOIN open_holds h ON h.lease_id=l.id JOIN calibrations c ON c.id=h.calibration_id WHERE l.id=$1`, r.id).
-		Scan(&o.Generation, &expires, &deadline, &o.QuoteID, &o.MaxMicrocredits, &o.Arch, &o.Template, &o.VCPU, &o.MemoryMiB, &o.DiskGiB)
+		Scan(&o.Slot, &o.Generation, &expires, &deadline, &o.QuoteID, &o.MaxMicrocredits, &o.Arch, &o.Template, &o.VCPU, &o.MemoryMiB, &o.DiskGiB)
 	if err != nil {
 		return err
 	}
@@ -213,7 +230,11 @@ func (p *Pilot) offer(ctx context.Context, tx pgx.Tx, r *runState) error {
 
 func withdraw(ctx context.Context, tx pgx.Tx, r runState) error {
 	if !r.launched {
-		if _, err := credits.Release(ctx, tx, r.id, "no_start"); err != nil {
+		reason := "no_start"
+		if r.matched && r.accepting && (r.stage == "quarantined" || r.stage == "retiring") && r.state != "completed" {
+			reason = "host_failure"
+		}
+		if _, err := credits.Release(ctx, tx, r.id, reason); err != nil {
 			return err
 		}
 	}
@@ -232,9 +253,30 @@ func (p *Pilot) Dispatch(ctx context.Context, device string, epoch int32) (*prot
 	if device != p.device {
 		return nil, nil, nil
 	}
+	r, ready, err := p.syncRun(ctx, device, epoch)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil, nil
+	}
+	if err != nil || r.withdrawn {
+		return nil, nil, err
+	}
+	if ready {
+		launch, err := p.launch(ctx, r)
+		if err != nil {
+			return nil, nil, err
+		}
+		return r.offer, launch, nil
+	}
+	if r.offer != nil {
+		r.offer.SessionEpoch = epoch
+	}
+	return r.offer, nil, nil
+}
+
+func (p *Pilot) syncRun(ctx context.Context, device string, epoch int32) (runState, bool, error) {
 	var ready bool
 	var r runState
-	err := pgx.BeginFunc(ctx, p.db, func(tx pgx.Tx) error {
+	err := p.transaction(ctx, func(tx pgx.Tx) error {
 		var err error
 		r, err = p.state(ctx, tx)
 		if err != nil {
@@ -262,7 +304,7 @@ func (p *Pilot) Dispatch(ctx context.Context, device string, epoch int32) (*prot
 			return withdraw(ctx, tx, r)
 		}
 		if r.offer == nil {
-			if r.valid && r.accepting && r.state == "assigned" && !r.expired && (r.stage == "" || r.stage == "ready") {
+			if r.confirmed && r.valid && r.accepting && r.state == "assigned" && !r.expired && (r.stage == "" || r.stage == "ready" || p.network != nil && (r.stage == "pending" || r.stage == "starting" || r.stage == "checking")) {
 				return p.offer(ctx, tx, &r)
 			}
 			return nil
@@ -284,26 +326,10 @@ func (p *Pilot) Dispatch(ctx context.Context, device string, epoch int32) (*prot
 			_, err = tx.Exec(ctx, "UPDATE pilot_runs SET started_at=coalesce(started_at,now()) WHERE lease_id=$1", r.id)
 			return err
 		}
-		ready = r.stage == "ready" && !r.launched && r.state == "assigned"
+		ready = r.confirmed && r.stage == "ready" && !r.launched && r.state == "assigned"
 		return nil
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil, nil
-	}
-	if err != nil || r.withdrawn {
-		return nil, nil, err
-	}
-	if ready {
-		launch, err := p.launch(ctx, r)
-		if err != nil {
-			return nil, nil, err
-		}
-		return r.offer, launch, nil
-	}
-	if r.offer != nil {
-		r.offer.SessionEpoch = epoch
-	}
-	return r.offer, nil, nil
+	return r, ready, err
 }
 
 func (r runState) stop() bool {
@@ -322,12 +348,12 @@ func (p *Pilot) launch(ctx context.Context, r runState) (*protocol.Launch, error
 		return nil, err
 	}
 	record := func(id int64) error {
-		return pgx.BeginFunc(ctx, p.db, func(tx pgx.Tx) error {
+		return p.transaction(ctx, func(tx pgx.Tx) error {
 			current, err := p.state(ctx, tx)
 			if err != nil {
 				return err
 			}
-			if current.id != r.id || !current.valid || current.withdrawn || current.vm != r.vm || !current.matched ||
+			if current.id != r.id || !current.confirmed || !current.valid || current.withdrawn || current.vm != r.vm || !current.matched ||
 				!current.accepting || current.stage != "ready" || current.state != "assigned" || current.startupExpired ||
 				current.launched != (id != 0) || current.delivered {
 				return errConflict
@@ -346,6 +372,7 @@ func (p *Pilot) launch(ctx context.Context, r runState) (*protocol.Launch, error
 	adapter := stream{set: p.set, client: client}
 	reg, err := adapter.JIT(ctx, p.set.ID, r.runner)
 	if err != nil {
+		p.app.api.throttle(err)
 		return nil, errors.New("runner registration uncertain")
 	}
 	if err = record(reg.ID); err != nil {

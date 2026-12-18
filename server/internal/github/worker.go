@@ -44,7 +44,7 @@ func (a *App) poll(ctx context.Context, r Repository) {
 }
 
 // Run owns exactly one listener per enabled set and one REST loop per
-// repository in this process. Phase C runs a single server. A DB outage
+// repository in this process. Each listener elects an owner. A DB outage
 // cancels active sessions until authoritative membership is available.
 func (a *App) Run(ctx context.Context) error {
 	type workerKey struct {

@@ -88,3 +88,27 @@ func TestPilotRequiresExplicitScope(t *testing.T) {
 		values[k] = old
 	}
 }
+
+func TestNetworkRequiresExplicitScope(t *testing.T) {
+	values := map[string]string{"FORGE_DATABASE_URL": "local", "FORGE_AGENT_TOKEN": "local-simulator-test",
+		"FORGE_NETWORK_SET_IDS": "2, 4", "FORGE_OPERATOR_TOKEN": "local-test-operator-credential",
+		"FORGE_GITHUB_CLIENT_ID": "id", "FORGE_GITHUB_CLIENT_SECRET": "secret", "FORGE_GITHUB_OPERATOR_ID": "45",
+		"FORGE_GITHUB_KEY_FILE": "test.pem", "FORGE_BASE_URL": "https://forge.test"}
+	env := func(k string) string { return values[k] }
+	c, err := Load(env, false)
+	if err != nil || len(c.GitHub.NetworkSets) != 2 || c.GitHub.NetworkSets[1] != 4 {
+		t.Fatal(err)
+	}
+	for _, raw := range []string{"0", "2,2", "1,", "-1", "invalid"} {
+		values["FORGE_NETWORK_SET_IDS"] = raw
+		if _, err := Load(env, false); err == nil {
+			t.Fatal("accepted", raw)
+		}
+	}
+	values["FORGE_NETWORK_SET_IDS"] = "1"
+	values["FORGE_PILOT_DEVICE_ID"] = "node"
+	values["FORGE_PILOT_SET_ID"] = "1"
+	if _, err := Load(env, false); err == nil {
+		t.Fatal("pilot and network enabled together")
+	}
+}
