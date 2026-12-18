@@ -55,7 +55,7 @@ const pilotCapacity = `SELECT EXISTS(
  JOIN scale_sets s ON s.id=$4 JOIN repositories r ON r.github_id=s.repository_id
  JOIN budgets b ON b.repository_id=r.github_id JOIN repository_spending sp ON sp.repository_id=r.github_id
  JOIN account_balances a ON a.id=r.account_id
- WHERE d.id=$1 AND d.revoked_at IS NULL AND c.concurrency=1 AND c.arch=$3 AND c.valid_until>now()
+ WHERE d.id=$1 AND NOT d.draining AND d.revoked_at IS NULL AND c.concurrency=1 AND c.arch=$3 AND c.valid_until>now()
  AND r.concurrency_limit=1 AND d.account_id=r.account_id
  AND least(a.balance-a.held,b.limit_microcredits-sp.spent-sp.held)>=ceil(b.runtime_seconds::numeric*b.cap_per_minute/60)
  AND b.runtime_seconds IS NOT NULL AND b.cap_per_minute IS NOT NULL
@@ -168,7 +168,7 @@ func (p *Pilot) state(ctx context.Context, tx pgx.Tx) (runState, error) {
  WHEN $9 AND g.state='assigned' THEN 'waiting' ELSE coalesce(g.state,'waiting') END,
  coalesce(v.slot->>'stage',''),coalesce(v.slot->>'vm',''),l.session_epoch,
  (l.leader_epoch=$3 AND e.epoch=$3 AND d.session_epoch=l.session_epoch AND dslt.generation=l.generation
- AND d.revoked_at IS NULL AND d.token_hash IS NOT NULL AND d.calibration_id=h.calibration_id
+ AND NOT d.draining AND d.revoked_at IS NULL AND d.token_hash IS NOT NULL AND d.calibration_id=h.calibration_id
  AND NOT repo.access_paused AND i.suspended_at IS NULL AND s.retired_at IS NULL
  AND d.account_id=h.contributor AND repo.account_id=h.payer
  AND EXISTS(SELECT 1 FROM memberships m JOIN users u ON u.id=m.user_id
@@ -378,5 +378,6 @@ func (p *Pilot) launch(ctx context.Context, r runState) (*protocol.Launch, error
 	if err = record(reg.ID); err != nil {
 		return nil, err
 	}
+	slog.Info("launch delivery authorized", "lease_id", r.id, "command_id", r.command, "runner_id", reg.ID)
 	return &protocol.Launch{CommandID: r.command, VM: r.vm, Config: reg.Config}, nil
 }

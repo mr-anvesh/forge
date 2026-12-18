@@ -60,24 +60,6 @@ func (t Terms) Hold() (int64, error) {
 // Charge uses only the confirmed execution interval, rounded up to seconds.
 // A fractional microcredit rounds half up, once, after applying both caps.
 func (t Terms) Charge(start, finish time.Time) (int64, error) {
-	if start.IsZero() || finish.IsZero() || finish.Before(start) {
-		return 0, errors.New("invalid execution interval")
-	}
-	hold, err := t.Hold()
-	if err != nil {
-		return 0, err
-	}
-	rate, err := t.Rate()
-	if err != nil {
-		return 0, err
-	}
-	capRate := big.NewRat(t.CapPerMinute, 1)
-	if rate.Cmp(capRate) > 0 {
-		rate = capRate
-	}
-	elapsed := min(finish.Sub(start), time.Duration(t.RuntimeSeconds)*time.Second)
-	seconds := int64((elapsed + time.Second - 1) / time.Second)
-	total := rate.Mul(rate, big.NewRat(seconds, 60))
-	total.Add(total, big.NewRat(1, 2))
-	return min(hold, new(big.Int).Quo(total.Num(), total.Denom()).Int64()), nil
+	c, err := t.Calculate(Version, start, finish, "", Trace{}, nil)
+	return c.Debit, err
 }

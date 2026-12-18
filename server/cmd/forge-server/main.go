@@ -16,6 +16,7 @@ import (
 	"github.com/mr-anvesh/forge/server/internal/github"
 	"github.com/mr-anvesh/forge/server/internal/service"
 	"github.com/mr-anvesh/forge/server/internal/store"
+	"github.com/mr-anvesh/forge/server/internal/telemetry"
 	"github.com/mr-anvesh/forge/server/internal/web"
 	"github.com/mr-anvesh/forge/server/migrations"
 )
@@ -64,13 +65,21 @@ func run(ctx context.Context, args []string) error {
 		return nil
 	}
 
+	shutdown, err := telemetry.Start(ctx)
+	if err != nil {
+		return err
+	}
+	defer shutdown()
 	agent := &devices.Gateway{DeviceID: cfg.DeviceID, Token: cfg.Token, Sessions: store.Presence{DB: pool}, Now: time.Now}
-	var modules []web.Register
+	modules := []web.Register{web.Metrics(pool, cfg.MetricsToken)}
 	if cfg.OperatorToken != "" {
 		agent.Registry = &devices.Registry{DB: pool, OperatorToken: cfg.OperatorToken}
 		modules = append(modules, agent.Registry.Register)
 	}
 	workers := map[string]service.Worker{}
+	if agent.Registry != nil {
+		workers["diagnostics"] = agent.Registry.ExpireDiagnostics
+	}
 	if cfg.GitHub != nil {
 		app, err := github.New(*cfg.GitHub, pool)
 		if err != nil {

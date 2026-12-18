@@ -228,6 +228,17 @@
         "power": { "enum": ["ac", "battery", "unknown"] },
         "accepting": { "type": "boolean" },
         "runner": { "type": "boolean" },
+        "diagnostic": { "enum": ["inventory", "clone", "boot", "health_check", "cleanup", "runner_probe", "runner_launch"] },
+        "growth": {
+          "type": "object",
+          "properties": {
+            "memory_bytes": { "type": "integer", "minimum": 0, "maximum": 4503599627370496 },
+            "disk_bytes": { "type": "integer", "minimum": 0, "maximum": 4503599627370496 },
+            "samples": { "type": "integer", "minimum": 1, "maximum": 32 }
+          },
+          "required": ["memory_bytes", "disk_bytes", "samples"],
+          "additionalProperties": false
+        },
         "limits": {
           "type": "object",
           "properties": {
@@ -278,6 +289,7 @@
         "type": { "const": "assignments" },
         "device_id": { "$ref": "#/$defs/id" },
         "session_epoch": { "$ref": "#/$defs/pos" },
+        "drain": { "type": "boolean" },
         "launch": {
           "type": "object",
           "properties": {

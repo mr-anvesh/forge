@@ -73,6 +73,9 @@ func (a *App) calibrate(ctx context.Context, set int64, device, report string, b
 		return credits.ErrConflict
 	}
 	return pgx.BeginFunc(ctx, a.db, func(tx pgx.Tx) error {
+		if err := a.actor(ctx, tx); err != nil {
+			return err
+		}
 		var account, repo int64
 		err := tx.QueryRow(ctx, `SELECT r.account_id,r.github_id FROM scale_sets s
  JOIN repositories r ON r.github_id=s.repository_id JOIN installations i ON i.github_id=r.installation_id
@@ -106,7 +109,7 @@ func (a *App) calibrate(ctx context.Context, set int64, device, report string, b
 			return err
 		}
 		tag, err := tx.Exec(ctx, `INSERT INTO budgets VALUES($1,$2,600,1000000) ON CONFLICT(repository_id) DO UPDATE SET
- limit_microcredits=$2,runtime_seconds=600,cap_per_minute=1000000
+ limit_microcredits=$2,runtime_seconds=coalesce(budgets.runtime_seconds,600),cap_per_minute=coalesce(budgets.cap_per_minute,1000000)
  WHERE $2 >= (SELECT held+spent FROM repository_spending WHERE repository_id=$1)`, repo, budget)
 		if err == nil && tag.RowsAffected() != 1 {
 			return credits.ErrConflict

@@ -9,7 +9,7 @@ use tungstenite::Message;
 pub enum Event {
     Connected,
     Inventory(i32, mpsc::Sender<(Value, Frame)>),
-    Sync(i32, Vec<Frame>, Option<Launch>),
+    Sync(i32, Vec<Frame>, Option<Launch>, bool),
     Offline,
     Revoked,
 }
@@ -22,6 +22,8 @@ struct Assignments {
     kind: String,
     device_id: String,
     session_epoch: i32,
+    #[serde(default)]
+    drain: bool,
     offers: Vec<Frame>,
     launch: Option<Launch>,
 }
@@ -95,7 +97,12 @@ fn session(c: &Credentials, tx: &mpsc::Sender<Event>) -> Result<()> {
         if ack.device_id != *id || ack.body != (Body::Ack { session_epoch, seq }) {
             return Err("ack mismatch".into());
         }
-        tx.send(Event::Sync(session_epoch, offers, snapshot.launch))?;
+        tx.send(Event::Sync(
+            session_epoch,
+            offers,
+            snapshot.launch,
+            snapshot.drain,
+        ))?;
         // Report short-lived startup and teardown transitions promptly.
         thread::sleep(Duration::from_secs(if execution { 3 } else { 15 }));
     }

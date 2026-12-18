@@ -223,3 +223,35 @@ func TestRunningInventoryRequiresClaim(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestDrainAndDiagnostic(t *testing.T) {
+	db := registryDB(t)
+	ctx := t.Context()
+	_, err := db.Exec(ctx, `INSERT INTO devices(id,session_epoch,draining) VALUES('node-04',12,true);
+ INSERT INTO device_sessions(device_id,session_epoch) VALUES('node-04',12)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := Registry{DB: db}
+	inventory := strings.Replace(exampleInventory, `"slots":`, `"growth":{"memory_bytes":3,"disk_bytes":4,"samples":1},"diagnostic":"cleanup","slots":`, 1)
+	checkWireSchema(t, []byte(inventory))
+	result, err := reg.sync(ctx, "node-04", 12, []byte(inventory), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := result.(json.RawMessage)
+	checkWireSchema(t, raw)
+	if !strings.Contains(string(raw), `"drain":true`) {
+		t.Fatal(string(raw))
+	}
+	var ok bool
+	if err := db.QueryRow(ctx, `SELECT code='cleanup' AND NOT (inventory?'diagnostic') AND inventory#>>'{growth,disk_bytes}'='4'
+ FROM device_sessions JOIN runner_diagnostics USING(device_id)`).Scan(&ok); err != nil || !ok {
+		t.Fatal("diagnostic retention", err)
+	}
+	for _, invalid := range []string{strings.Replace(inventory, "cleanup", "private stderr", 1), strings.Replace(inventory, `"samples":1`, `"samples":2`, 1)} {
+		if err := validateInventory([]byte(invalid), "node-04", 12); err == nil {
+			t.Fatal("invalid telemetry")
+		}
+	}
+}

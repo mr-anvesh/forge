@@ -96,12 +96,14 @@ enum Work {
     Apply(Action),
     Launch(transport::Launch, u64),
     Probe(String),
+    Sample(String),
 }
 
 enum Outcome {
     Inventory(forge_runtime::multipass::Result<std::collections::BTreeMap<String, String>>),
     Completed(Action, Option<String>),
     Runner(String, Option<bool>),
+    Sample(String, Option<(u64, u64)>),
 }
 
 fn work(mut runtime: Runtime<Local>) -> (mpsc::Sender<Work>, mpsc::Receiver<Outcome>) {
@@ -122,6 +124,13 @@ fn work(mut runtime: Runtime<Local>) -> (mpsc::Sender<Work>, mpsc::Receiver<Outc
                         .launch(&launch.vm, launch.jit_config, remaining)
                         .is_ok();
                     if done.send(Outcome::Runner(launch.vm, Some(active))).is_err() {
+                        break;
+                    }
+                    continue;
+                }
+                Work::Sample(name) => {
+                    let usage = runtime.usage(&name);
+                    if done.send(Outcome::Sample(name, usage)).is_err() {
                         break;
                     }
                     continue;
@@ -232,6 +241,9 @@ pub fn run(dir: &Path, limits: Limits, allow_jobs: bool) -> Result<()> {
     // The VM worker is serial. A ready guest may receive its one-use
     // credential while a different guest is booting. Keep it in RAM only.
     let mut launches = std::collections::VecDeque::new();
+    let mut next_sample = Instant::now();
+    let mut last_sample = None::<String>;
+    let mut usage = std::collections::BTreeMap::<String, ((u64, u64), (u64, u64))>::new();
     let mut last_probe = None::<String>;
     let mut inspect = false;
     let mut first_connection = true;
@@ -243,6 +255,8 @@ pub fn run(dir: &Path, limits: Limits, allow_jobs: bool) -> Result<()> {
     let mut limiting = "unknown";
     let mut stop = false;
     let mut last_error = None::<String>;
+    // Only send fixed diagnostic codes, never stderr, guest data or secrets.
+    let mut diagnostic = None::<(&str, Instant)>;
     let mut retry = Instant::now();
     let mut previous = OffsetDateTime::now_utc().unix_timestamp();
     eprintln!(
@@ -261,10 +275,25 @@ pub fn run(dir: &Path, limits: Limits, allow_jobs: bool) -> Result<()> {
         if let Ok(outcome) = events.try_recv() {
             inflight = false;
             match outcome {
+                Outcome::Sample(name, sample) => {
+                    if let Some(current) = sample {
+                        usage.entry(name).or_insert((current, current)).1 = current;
+                    }
+                    next_sample = Instant::now() + Duration::from_secs(10);
+                }
                 Outcome::Runner(name, active) => {
                     if let Some(active) = active {
+                        if !active
+                            && pool
+                                .slots
+                                .values()
+                                .any(|vm| vm.name == name && vm.stage == Stage::Launching)
+                        {
+                            diagnostic = Some(("runner_launch", Instant::now()));
+                        }
                         pool.runner_status(&name, active)
                     } else {
+                        diagnostic = Some(("runner_probe", Instant::now()));
                         last_error = Some("runner state unavailable".into())
                     }
                     next_runner_probe = Instant::now() + Duration::from_secs(5);
@@ -274,12 +303,20 @@ pub fn run(dir: &Path, limits: Limits, allow_jobs: bool) -> Result<()> {
                     inspect = false;
                 }
                 Outcome::Inventory(Err(e)) => {
+                    diagnostic = Some(("inventory", Instant::now()));
                     last_error = Some(e.to_string());
                     retry = Instant::now() + Duration::from_secs(10);
                 }
                 Outcome::Completed(job, error) => {
                     pool.complete(&job, error.is_none());
                     if let Some(e) = error {
+                        let code = match &job {
+                            Action::Clone(..) => "clone",
+                            Action::Start(_) => "boot",
+                            Action::Check(_) => "health_check",
+                            Action::Remove(_) => "cleanup",
+                        };
+                        diagnostic = Some((code, Instant::now()));
                         eprintln!("{}: {e}", job.name());
                         last_error = Some(e);
                         retry = Instant::now() + Duration::from_secs(10);
@@ -348,7 +385,7 @@ pub fn run(dir: &Path, limits: Limits, allow_jobs: bool) -> Result<()> {
                     stop = true;
                     last_sync = None;
                 }
-                Event::Sync(epoch, offers, launch) => {
+                Event::Sync(epoch, offers, launch, drain) => {
                     if inspect || (!allow_jobs && !offers.is_empty()) {
                         continue;
                     }
@@ -358,6 +395,7 @@ pub fn run(dir: &Path, limits: Limits, allow_jobs: bool) -> Result<()> {
                         last_error = Some("stale assignment snapshot".into());
                         continue;
                     }
+                    pool.draining = drain;
                     last_sync = Some(Instant::now());
                     p.online = true;
                     for offer in &offers {
@@ -374,9 +412,27 @@ pub fn run(dir: &Path, limits: Limits, allow_jobs: bool) -> Result<()> {
                     dirty = true;
                 }
                 Event::Inventory(epoch, reply) => {
-                    let _ = reply.send(inventory(
-                        &pool, &p, limits, &driver, &device, epoch, allow_jobs,
-                    ));
+                    let (mut inv, heartbeat) =
+                        inventory(&pool, &p, limits, &driver, &device, epoch, allow_jobs);
+                    usage.retain(|name, _| pool.slots.values().any(|vm| vm.name == *name));
+                    if !usage.is_empty() {
+                        let (memory, disk) =
+                            usage
+                                .values()
+                                .fold((0u64, 0u64), |(m, d), (base, current)| {
+                                    (
+                                        m.saturating_add(current.0.saturating_sub(base.0)),
+                                        d.saturating_add(current.1.saturating_sub(base.1)),
+                                    )
+                                });
+                        inv["growth"] = json!({"memory_bytes":memory.min(1<<52),"disk_bytes":disk.min(1<<52),"samples":usage.len()});
+                    }
+                    if let Some((code, at)) = diagnostic.take()
+                        && at.elapsed() < Duration::from_secs(60)
+                    {
+                        inv["diagnostic"] = json!(code);
+                    }
+                    let _ = reply.send((inv, heartbeat));
                 }
             }
         }
@@ -442,9 +498,30 @@ pub fn run(dir: &Path, limits: Limits, allow_jobs: bool) -> Result<()> {
             worker.send(Work::Probe(vm.name.clone()))?;
             inflight = true;
         }
+        if !inflight
+            && !stop
+            && !inspect
+            && Instant::now() >= next_sample
+            && let Some(vm) = pool
+                .slots
+                .values()
+                .filter(|vm| vm.owned && matches!(vm.stage, Stage::Ready | Stage::Running))
+                .min_by_key(|vm| {
+                    (
+                        last_sample.as_ref().is_some_and(|last| vm.name <= *last),
+                        &vm.name,
+                    )
+                })
+        {
+            last_sample = Some(vm.name.clone());
+            worker.send(Work::Sample(vm.name.clone()))?;
+            inflight = true;
+        }
         if let Some(req) = control {
             let reason = if stop {
                 "stopping"
+            } else if pool.draining {
+                "draining"
             } else if pool.paused {
                 "paused"
             } else if !p.power_ok() {
@@ -457,7 +534,7 @@ pub fn run(dir: &Path, limits: Limits, allow_jobs: bool) -> Result<()> {
                 limiting
             };
             let status = json!({
-                "device_id":device, "online":p.online, "paused":pool.paused, "stopping":stop,
+                "device_id":device, "online":p.online, "paused":pool.paused, "draining":pool.draining, "stopping":stop,
                 "power":power, "ac_only":limits.ac_only, "accepting":p.enabled(&pool),
                 "capacity":capacity, "allow_jobs":allow_jobs,"warm_target":limits.warm, "limiting":reason,
                 "slots":counts, "last_error":last_error, "instances":pool.slots,

@@ -25,7 +25,7 @@ func Snapshot(ctx context.Context, tx pgx.Tx, device string, slot, leader int32)
 	c := Candidate{Device: device, Slot: slot, Leader: leader}
 	err := tx.QueryRow(ctx, `SELECT d.session_epoch,s.inventory_revision,d.calibration_id
    FROM devices d JOIN device_sessions s ON s.device_id=d.id AND s.session_epoch=d.session_epoch
-   WHERE d.id=$1 AND d.calibration_id IS NOT NULL AND d.revoked_at IS NULL`, device).
+   WHERE d.id=$1 AND d.calibration_id IS NOT NULL AND NOT d.draining AND d.revoked_at IS NULL`, device).
 		Scan(&c.Session, &c.Revision, &c.Calibration)
 	return c, err
 }
@@ -66,14 +66,14 @@ func reserve(ctx context.Context, tx pgx.Tx, set, request int64, c Candidate) er
 	if err = credits.LockAccounts(ctx, tx, payer, contributor); err != nil {
 		return err
 	}
-	var concurrency int32
+	var concurrency, reconcileSeconds int32
 	var terms pricing.Terms
-	err = tx.QueryRow(ctx, `SELECT r.concurrency_limit,b.runtime_seconds,b.cap_per_minute
+	err = tx.QueryRow(ctx, `SELECT r.concurrency_limit,r.reconciliation_seconds,b.runtime_seconds,b.cap_per_minute
     FROM repositories r JOIN installations i ON i.github_id=r.installation_id
     JOIN budgets b ON b.repository_id=r.github_id
     WHERE r.github_id=$1 AND r.account_id=$2 AND NOT r.access_paused AND i.suspended_at IS NULL
       AND b.runtime_seconds IS NOT NULL AND b.cap_per_minute IS NOT NULL
-    FOR UPDATE OF r,b FOR SHARE OF i`, repo, payer).Scan(&concurrency, &terms.RuntimeSeconds, &terms.CapPerMinute)
+    FOR UPDATE OF r,b FOR SHARE OF i`, repo, payer).Scan(&concurrency, &reconcileSeconds, &terms.RuntimeSeconds, &terms.CapPerMinute)
 	if err != nil {
 		return err
 	}
@@ -98,11 +98,14 @@ func reserve(ctx context.Context, tx pgx.Tx, set, request int64, c Candidate) er
 
 	// Serialize with reconnect, revocation, inventory sync and heartbeat. Check
 	// the exact inventory/heartbeat pair, not just an old accepting snapshot.
-	err = tx.QueryRow(ctx, `SELECT p.suite,p.reference_ns,b.median_ns
+	var path string
+	err = tx.QueryRow(ctx, `SELECT p.suite,p.reference_ns,b.median_ns,
+ coalesce((SELECT CASE WHEN v->>'stage'='ready' THEN 'warm' ELSE 'preparing' END
+ FROM jsonb_array_elements(s.inventory->'slots') v WHERE (v->>'slot')::int=$7),'cold')
     FROM devices d JOIN device_sessions s ON s.device_id=d.id AND s.session_epoch=d.session_epoch
     JOIN calibrations b ON b.id=d.calibration_id JOIN pricing_versions p ON p.id=b.version
     WHERE d.id=$1 AND d.session_epoch=$2 AND s.inventory_revision=$3 AND s.inventory_seq=s.last_seq
-      AND d.account_id=$4 AND d.calibration_id=$5 AND d.revoked_at IS NULL AND d.token_hash IS NOT NULL
+      AND d.account_id=$4 AND d.calibration_id=$5 AND NOT d.draining AND d.revoked_at IS NULL AND d.token_hash IS NOT NULL
       AND s.last_seen_at BETWEEN clock_timestamp()-interval '45 seconds' AND clock_timestamp()
       AND (NOT $10 OR (s.inventory->>'runner'='true' AND
       (s.inventory#>>'{limits,ac_only}' IS DISTINCT FROM 'true' OR s.inventory->>'power'='ac')))
@@ -120,7 +123,7 @@ func reserve(ctx context.Context, tx pgx.Tx, set, request int64, c Candidate) er
       AND b.measured_at<=clock_timestamp() AND b.valid_until>clock_timestamp()
       AND p.model=$8 AND p.suite=$9
     FOR UPDATE OF d,s`, c.Device, c.Session, c.Revision, contributor, c.Calibration, arch, c.Slot, pricing.Version, pricing.Suite, c.NetworkMode).
-		Scan(&terms.Suite, &terms.Reference, &terms.Device)
+		Scan(&terms.Suite, &terms.Reference, &terms.Device, &path)
 	if err != nil {
 		return err
 	}
@@ -160,15 +163,15 @@ func reserve(ctx context.Context, tx pgx.Tx, set, request int64, c Candidate) er
 	register := startup.Add(2 * time.Minute)
 	runtime := register.Add(time.Duration(terms.RuntimeSeconds) * time.Second)
 	_, err = tx.Exec(ctx, `INSERT INTO leases(id,set_id,request_id,repository_id,device_id,slot,generation,
-    leader_epoch,session_epoch,inventory_revision,runner_name,reserved_at,offer_by,startup_by,register_by,runtime_by,reconcile_by)
-    VALUES($1,$2,nullif($3::bigint,0),$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
+    leader_epoch,session_epoch,inventory_revision,runner_name,reserved_at,offer_by,startup_by,register_by,runtime_by,reconcile_by,startup_path)
+    VALUES($1,$2,nullif($3::bigint,0),$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
 		id, set, request, repo, c.Device, c.Slot, generation, c.Leader, c.Session, c.Revision, "forge-"+id.String(),
-		now, offer, startup, register, runtime, runtime.Add(time.Hour))
+		now, offer, startup, register, runtime, runtime.Add(time.Duration(reconcileSeconds)*time.Second), path)
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO credit_holds(lease_id,calibration_id,payer,contributor,runtime_seconds,cap_per_minute,amount)
-    VALUES($1,$2,$3,$4,$5,$6,$7)`, id, c.Calibration, payer, contributor, terms.RuntimeSeconds, terms.CapPerMinute, hold)
+	_, err = tx.Exec(ctx, `INSERT INTO credit_holds(lease_id,calibration_id,payer,contributor,runtime_seconds,cap_per_minute,amount,policy,history_cutoff)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, id, c.Calibration, payer, contributor, terms.RuntimeSeconds, terms.CapPerMinute, hold, pricing.Hybrid, now)
 	return err
 }
 

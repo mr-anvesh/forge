@@ -104,3 +104,46 @@ gross earned and gross spent microcredits as decimal strings. Pending is
 the maximum potential contribution from unresolved holds. An unlinked
 device reports `"credits": null`. Itemized history is available internally
 through `ledger_transactions`, `credit_holds` and `postings`.
+
+## Hybrid pricing
+
+Migration 008 preserves older measured quotes. Each new hold freezes
+`hybrid-v1`, its calibration, caps and history cutoff. The reconciliation
+window defaults to one hour after the hard deadline. Administrators can set
+60 through 604800 seconds for subsequent holds on the Repositories page.
+
+New workloads use the general suite. To classify recurring work, open a
+successful linked lease and record an actual reference duration, component
+and percentage of reference time, matrix variant and input/cache version.
+A new trace creates a new history group. Use distinct expanded GitHub job
+names for matrix variants. The server matches repository, workflow name,
+exact head commit and expanded name. It declines ambiguous duplicate names
+within an attempt. The environment must match reference version, native
+architecture, driver, template, CPU, memory, disk and concurrency. GitHub
+does not supply a general cache fingerprint. Record a fresh trace whenever
+material inputs change, or keep variable work unclassified.
+
+For component fraction `f` and fixed-work speedup `r`, adjusted speed is
+`1 / (1 - f + f/r)`. The server records this estimate in shadow mode and
+charges the capped general rate until validation. It considers up to 31
+successful, unreversed prior runs completed and posted before the cutoff,
+with one sample per workflow run. It excludes the current run and retries,
+partial work, timeouts, cancellations and failures. History uses the median
+of exact measured FCUs before blending. A failed test can still earn elapsed
+credits. A confirmed host failure pays zero.
+
+The initial validation policy needs at least three samples across two
+devices. The median must fall within 10% of reference work, at least 75%
+of samples within 20% of the median and current work within 50% of it.
+Validated confidence is sample count divided by eight, capped at 0.75.
+Otherwise the historical weight is zero. These thresholds are provisional.
+
+To replay a debit, inspect **Exact inputs in microcredits** on the lease.
+Multiply the applied rate by billable seconds divided by 60. Bound that
+result and the historical median separately by the hold. Multiply elapsed
+work by one minus confidence, add the median times confidence, then round
+once to the nearest microcredit with halves up. Subtract the debit from the
+hold to recover the release. For a median of 10 credits and confidence
+0.75, ten minutes at 1× and five at 2× both cost 10. Six minutes at 2×
+cost 10.5 if the hold allows it. The immutable `usage_prices` receipt and
+ledger transaction commit together. Replay never queries today's model.

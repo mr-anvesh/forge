@@ -18,7 +18,7 @@ func Inventory(ctx context.Context, tx pgx.Tx, leader int32) (Resources, []Slot,
  p.reference_ns,c.median_ns
  FROM devices d JOIN device_sessions s ON s.device_id=d.id AND s.session_epoch=d.session_epoch
  JOIN calibrations c ON c.id=d.calibration_id JOIN pricing_versions p ON p.id=c.version
- WHERE d.revoked_at IS NULL AND d.token_hash IS NOT NULL AND d.account_id IS NOT NULL
+ WHERE NOT d.draining AND d.revoked_at IS NULL AND d.token_hash IS NOT NULL AND d.account_id IS NOT NULL
  AND s.last_seen_at BETWEEN now()-interval '45 seconds' AND now() AND s.inventory_seq=s.last_seq AND s.inventory_revision>0
  AND s.inventory->>'runner'='true' AND s.inventory->>'accepting'='true'
  AND (s.inventory#>>'{limits,ac_only}' IS DISTINCT FROM 'true' OR s.inventory->>'power'='ac')

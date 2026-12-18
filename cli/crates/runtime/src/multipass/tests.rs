@@ -351,3 +351,12 @@ fn initial_driver_matrix() {
     assert!(!check_driver("windows", "x86_64", "hyperv"));
     assert!(!check_driver("macos", "aarch64", "applevz"));
 }
+
+#[test]
+fn guest_usage_is_scoped_and_optional() {
+    let data =
+        br#"{"info":{"mine":{"memory":{"used":300},"disks":{"a":{"used":"123"},"b":{"used":5}}}}}"#;
+    assert_eq!(super::usage_bytes(data, "mine"), Some((300, 128)));
+    assert_eq!(super::usage_bytes(data, "other"), None);
+    assert_eq!(super::usage_bytes(b"{}", "mine"), None);
+}

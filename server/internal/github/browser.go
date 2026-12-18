@@ -9,6 +9,7 @@ import (
 	"html/template"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,7 +30,7 @@ type login struct {
 }
 
 func (a *App) cookie(w http.ResponseWriter, key string, seconds int) {
-	http.SetCookie(w, &http.Cookie{Name: "forge_github", Value: key, Path: "/github/", HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: seconds, Secure: strings.HasPrefix(a.cfg.BaseURL, "https://")})
+	http.SetCookie(w, &http.Cookie{Name: "forge_github", Value: key, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: seconds, Secure: strings.HasPrefix(a.cfg.BaseURL, "https://")})
 }
 func (a *App) save(w http.ResponseWriter, s login, seconds int) bool {
 	a.auth.mu.Lock()
@@ -107,6 +108,7 @@ func (a *App) callback(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) Register(mux *http.ServeMux) {
+	a.registerConsole(mux)
 	routes := http.NewServeMux()
 	routes.HandleFunc("GET /github/login", a.registerLogin)
 	routes.HandleFunc("GET /github/callback", a.callback)
@@ -126,7 +128,7 @@ func (a *App) Register(mux *http.ServeMux) {
 }
 
 type status struct {
-	ID               int64
+	ID, RepoID       int64
 	Name, Arch       string
 	Queued, Assigned int
 	Paused           bool
@@ -134,7 +136,7 @@ type status struct {
 }
 
 func (a *App) statuses(ctx context.Context) ([]status, error) {
-	rows, err := a.db.Query(ctx, `SELECT s.id,r.full_name,s.arch,
+	rows, err := a.db.Query(ctx, `SELECT s.id,r.github_id,r.full_name,s.arch,
   (SELECT count(*) FROM github_jobs j WHERE j.repository_id=r.github_id AND j.arch=s.arch AND j.status='queued'),
   s.assigned,r.access_paused OR i.suspended_at IS NOT NULL,
   coalesce(to_char(s.last_poll_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS'), 'Waiting'),
@@ -149,7 +151,7 @@ func (a *App) statuses(ctx context.Context) ([]status, error) {
 	var result []status
 	for rows.Next() {
 		var x status
-		if err := rows.Scan(&x.ID, &x.Name, &x.Arch, &x.Queued, &x.Assigned, &x.Paused, &x.LastPoll, &x.Wait); err != nil {
+		if err := rows.Scan(&x.ID, &x.RepoID, &x.Name, &x.Arch, &x.Queued, &x.Assigned, &x.Paused, &x.LastPoll, &x.Wait); err != nil {
 			return nil, err
 		}
 		result = append(result, x)
@@ -183,13 +185,23 @@ func (a *App) setup(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
-	if r.URL.Path == "/github/pilot" {
-		a.changePilot(ctx, w, r)
-		return
-	}
-	repos, err := a.api.choices(ctx, s.token)
+	repos, allowed, err := a.scope(ctx, s.token)
 	if err != nil {
 		http.Error(w, "Unable to list repositories. Check installation permissions or sign in again at /github/login.", 502)
+		return
+	}
+	if r.URL.Path == "/github/pilot" {
+		id, _ := strconv.ParseInt(r.PostForm.Get("set"), 10, 64)
+		if id != a.cfg.PilotSet && !slices.Contains(a.cfg.NetworkSets, id) {
+			http.Error(w, "Check execution scope", 400)
+			return
+		}
+		var repoID int64
+		if err := a.db.QueryRow(ctx, "SELECT repository_id FROM scale_sets WHERE id=$1 AND repository_id=ANY($2)", id, allowed).Scan(&repoID); err != nil || a.verifyAdmin(ctx, s.token, repos, repoID) != nil {
+			http.Error(w, "Repository administrator required", 403)
+			return
+		}
+		a.changePilot(ctx, w, r)
 		return
 	}
 	if r.Method == http.MethodPost {
@@ -218,7 +230,13 @@ func (a *App) setup(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Could not read scale sets", 503)
 		return
 	}
-	pilot, err := a.pilotStatus(ctx)
+	sets = slices.DeleteFunc(sets, func(x status) bool { return !slices.Contains(allowed, x.RepoID) })
+	visible := func(id int64) bool { return slices.ContainsFunc(sets, func(x status) bool { return x.ID == id }) }
+	network := slices.DeleteFunc(slices.Clone(a.cfg.NetworkSets), func(id int64) bool { return !visible(id) })
+	var pilot *pilotStatus
+	if visible(a.cfg.PilotSet) {
+		pilot, err = a.pilotStatus(ctx)
+	}
 	if err != nil {
 		http.Error(w, "Could not read pilot scope", 503)
 		return
@@ -231,7 +249,7 @@ func (a *App) setup(w http.ResponseWriter, r *http.Request) {
 		Pilot     *pilotStatus
 		Network   []int64
 		Operation uuid.UUID
-	}{repos, sets, s.csrf, pilot, a.cfg.NetworkSets, uuid.New()})
+	}{repos, sets, s.csrf, pilot, network, uuid.New()})
 }
 
 var setupPage = template.Must(template.New("github").Parse(`<!doctype html>
@@ -242,6 +260,7 @@ body{font:16px/1.55 system-ui;color:#182630;background:#f7f9fa;margin:5vh auto;p
 </style></head><body>
 <header><strong>Forge / GitHub Actions</strong><form method="post" action="/github/logout"><input type="hidden" name="csrf" value="{{.CSRF}}"><button>Sign out</button></form></header>
 <h1>GitHub Actions</h1>
+<nav><a href="/jobs">Jobs</a> · <a href="/nodes">Machines</a> · <a href="/repositories">Repositories and accounts</a></nav>
 {{if .Pilot}}{{with .Pilot}}
 <h2>Single-slot pilot · {{.Repo}}</h2>
 <p><code>forge-linux-{{.Arch}}</code> on {{.Device}} · <a href="/devices">Pair or revoke a device</a></p>
@@ -255,7 +274,7 @@ body{font:16px/1.55 system-ui;color:#182630;background:#f7f9fa;margin:5vh auto;p
 <label>Reason <input name="reason" maxlength="200" required></label>
 <button name="action" value="grant">Grant credits</button></form>
 <h2>Approve a reference machine</h2>
-<p>Paste this device’s <code>forge benchmark --live</code> report to link it to the funding account for 30 days from measurement. Each job can hold up to 10 credits for 10 minutes at one credit per minute. Approval can enable real jobs immediately.</p>
+<p>Paste this device’s <code>forge benchmark --live</code> report to link it to the funding account for 30 days from measurement. New budgets default to 10 minutes at one credit per minute. Review the maximum hold in <a href="/repositories">Repositories</a>. Approval can enable real jobs immediately.</p>
 <form method="post" action="/github/pilot">
 <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="set" value="{{.Set}}"><input type="hidden" name="device" value="{{.Device}}">
 <textarea name="report" rows="5" aria-label="Benchmark JSON" required></textarea>

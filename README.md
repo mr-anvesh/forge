@@ -33,6 +33,11 @@ One allocator shares calibrated slots across repositories and architectures.
 PostgreSQL tests cover competing demand, interruption and leader takeover.
 Live network qualification is pending.
 
+**Phase H** adds the [operator dashboard and runbook](docs/operations.md),
+[hybrid pricing](docs/credits.md#hybrid-pricing), Prometheus metrics and
+optional OpenTelemetry traces. Sign in at `/github/` and open `/jobs`.
+Unclassified workloads retain benchmark pricing.
+
 - [PROJECT.md](PROJECT.md) — Architecture proposal
 - [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) — Build order, component contracts, and acceptance tests
 
@@ -161,6 +166,8 @@ the values before startup. Do not commit local credentials.
 | `FORGE_TLS_CERT`, `FORGE_TLS_KEY` | Supply both PEM paths to enable HTTPS and WSS. Required outside numeric loopback. |
 | `FORGE_PILOT_SET_ID`, `FORGE_PILOT_DEVICE_ID` | Optional local scale set and paired device for the [runner pilot](docs/pilot.md). Leave both unset for discovery or network mode. |
 | `FORGE_NETWORK_SET_IDS` | Comma-separated local scale-set IDs for [network execution](docs/network.md). Mutually exclusive with pilot settings. Unset by default. |
+| `FORGE_METRICS_TOKEN` | Optional dedicated bearer secret for `GET /metrics`. At least 24 characters, distinct from agent and operator secrets. |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | Optional trusted OTLP/HTTP trace URL including the trace path. |
 | `FORGE_TEST_DATABASE_URL` | Opts into PostgreSQL integration tests. Use a dedicated disposable test database. |
 
 For a LAN listener, use a certificate trusted by the client OS and set

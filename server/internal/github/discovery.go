@@ -16,6 +16,9 @@ type run struct {
 	Attempt int   `json:"run_attempt"`
 }
 type job struct {
+	Name       string     `json:"name"`
+	Workflow   string     `json:"workflow_name"`
+	HeadSHA    string     `json:"head_sha"`
 	ID         int64      `json:"id"`
 	RunID      int64      `json:"run_id"`
 	Attempt    int        `json:"run_attempt"`
@@ -58,12 +61,13 @@ func recordJob(ctx context.Context, db writer, repo int64, j job, rest bool) err
 		return errors.New("invalid workflow job identity")
 	}
 	_, err := db.Exec(ctx, `
- INSERT INTO github_jobs(repository_id,run_id,attempt,job_id,arch,status,conclusion,runner_id,runner_name,started_at,completed_at,rest_confirmed)
- SELECT $1,$2,$3,$4,$5,$6,nullif($7,''),nullif($8::bigint,0),nullif($9,''),$10,$11,$12
+ INSERT INTO github_jobs(repository_id,run_id,attempt,job_id,arch,status,conclusion,runner_id,runner_name,started_at,completed_at,rest_confirmed,workflow_name,job_name,head_sha)
+ SELECT $1,$2,$3,$4,$5,$6,nullif($7,''),nullif($8::bigint,0),nullif($9,''),$10,$11,$12,nullif($13,''),nullif($14,''),nullif($15,'')
  FROM repositories r JOIN installations i ON i.github_id=r.installation_id
  WHERE r.github_id=$1 AND NOT r.access_paused AND i.suspended_at IS NULL
  AND EXISTS(SELECT 1 FROM scale_sets WHERE repository_id=$1 AND arch=$5 AND retired_at IS NULL)
  ON CONFLICT(repository_id,run_id,attempt,job_id) DO UPDATE SET
+ workflow_name=excluded.workflow_name,job_name=excluded.job_name,head_sha=excluded.head_sha,
  arch=excluded.arch,status=excluded.status,rest_confirmed=excluded.rest_confirmed,conclusion=coalesce(excluded.conclusion,github_jobs.conclusion),
  runner_id=coalesce(excluded.runner_id,github_jobs.runner_id),
  runner_name=coalesce(excluded.runner_name,github_jobs.runner_name),
@@ -73,7 +77,7 @@ func recordJob(ctx context.Context, db writer, repo int64, j job, rest bool) err
  AND (github_jobs.status<>'completed' OR excluded.status='completed')
  AND (github_jobs.status<>'in_progress' OR excluded.status IN ('in_progress','completed'))`,
 		repo, j.RunID, j.Attempt, j.ID, arch, j.Status, j.Conclusion, j.RunnerID, j.RunnerName, j.Started, j.Finished,
-		rest && j.Status == "completed" && j.Started != nil && j.Finished != nil && j.RunnerID > 0 && j.RunnerName != "" && j.Conclusion != "")
+		rest && j.Status == "completed" && j.Started != nil && j.Finished != nil && j.RunnerID > 0 && j.RunnerName != "" && j.Conclusion != "", j.Workflow, j.Name, j.HeadSHA)
 	return err
 }
 

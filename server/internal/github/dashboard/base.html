@@ -1,0 +1,31 @@
+{{define "base"}}<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{.Title}} · Forge</title>
+<style>
+:root{color-scheme:light;--ink:#162e2f;--teal:#096759;--muted:#586c70;--line:#d9e1df;--paper:#f5f7f6}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main,nav{max-width:1200px;padding:0 clamp(16px,4vw,48px);margin:auto}
+header{background:#102c2d}nav,.row,form{display:flex;align-items:center;flex-wrap:wrap;gap:12px 20px}
+nav{padding-block:14px}nav a{color:#c2d4d2;text-decoration:none;font-size:14px;font-weight:550;padding:6px 0}
+nav a[aria-current],nav a:hover{color:#fff;box-shadow:0 2px #72d8bb}.brand{color:white;display:flex;align-items:center;gap:8px;font-size:21px;letter-spacing:-.8px;margin-right:18px}
+nav form{margin-left:auto}nav button{color:#c2d4d2;background:none;border-color:#456262;padding:.3rem .7rem}
+main{padding-block:32px 72px}h1,h2,h3,p{margin:0}h1{font-size:clamp(28px,4vw,36px);letter-spacing:-1.2px;line-height:1.2}h2{font-size:19px;letter-spacing:-.4px;margin:30px 0 10px}h3{font-size:16px}p{margin:8px 0;color:var(--muted)}a,summary{color:var(--teal);text-underline-offset:3px}a:hover{text-decoration-thickness:2px}
+.row{justify-content:space-between}section,article,.stats{background:white;border:1px solid var(--line);border-radius:10px;margin:12px 0;overflow:auto}
+article{padding:20px}article h2{margin-top:0}table{border-collapse:collapse;text-align:left;width:100%;white-space:nowrap;font-size:14px}th,td{padding:13px 16px;border-bottom:1px solid var(--line)}tr:last-child td{border:0}th{font-size:12px;background:#edf2f0;color:#405859}tr:hover td{background:#f9fbfa}
+small,.muted,dt{color:var(--muted);font-size:13px}small{display:block}code,pre{font:13px/1.55 ui-monospace,monospace;overflow-wrap:anywhere}pre{background:#162f31;color:#d9f4ee;padding:16px;border-radius:6px;overflow:auto}
+.stats,dl,.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr));gap:15px}.stats{gap:1px;background:var(--line);margin-top:20px}.stats div{padding:18px;background:#fff}.stats strong{display:block;font-size:24px;letter-spacing:-.5px}
+dl{margin:18px 0}dd{margin:3px 0;overflow-wrap:anywhere;font-weight:520}summary{cursor:pointer;font-weight:600}details{margin-top:16px}form{align-items:end;gap:12px;margin:12px 0 0}label{font-size:13px;font-weight:550;flex:1;min-width:min(145px,100%)}input,select,button,.button{display:block;width:100%;font:inherit;font-size:14px;padding:9px 12px;border:1px solid #aec2bc;border-radius:6px;background:white;color:inherit;margin-top:5px}
+button,.button{display:inline-block;width:auto;text-decoration:none;cursor:pointer;color:white;background:var(--teal);font-weight:600;border-color:transparent}
+button:hover,.button:hover{filter:brightness(1.15)}.bad{color:#913122;background:#fff0ea}.tag{display:inline-block;border-radius:5px;padding:3px 8px;font-weight:600;font-size:12px}.ok{background:#e1f6ec;color:#126150}.warn{background:#fff1d2;color:#815005}.empty{padding:24px}.wrap{white-space:normal;min-width:190px;overflow-wrap:anywhere}
+@media(max-width:640px){nav{gap:8px 15px}nav form{margin:0}article{padding:15px}.stats,dl{grid-template-columns:repeat(2,minmax(0,1fr))}.stats strong{font-size:20px;overflow-wrap:anywhere}}
+</style></head><body>
+<header><nav aria-label="Main"><a class="brand" href="/jobs"><svg width="25" height="25" viewBox="0 0 24 24" fill="#72d8bb" aria-hidden="true"><path d="M2 3h21l-4 5H2zm4 7h12l-4 5H6zm0 7h7l-4 5H6z"/></svg>Forge</a>
+<a href="/jobs" {{if or (eq .Page "Jobs") (eq .Page "Lease")}}aria-current="page"{{end}}>Jobs</a>
+<a href="/nodes" {{if eq .Page "Machines"}}aria-current="page"{{end}}>Machines</a>
+<a href="/repositories" {{if eq .Page "Repositories"}}aria-current="page"{{end}}>Repositories</a>
+{{if .Accounts}}<a href="/accounts/{{(index .Accounts 0).ID}}/ledger" {{if eq .Page "Credits"}}aria-current="page"{{end}}>Credits</a>{{end}}
+<a href="/github/">GitHub setup</a><form method="post" action="/github/logout">{{template "csrf" .CSRF}}<button>Sign out</button></form></nav></header>
+<main><div class="row"><h1>{{.Title}}{{if eq .Page "Lease"}} <code>{{.Lease.ID}}</code>{{end}}</h1><small>All times UTC</small></div>
+{{if eq .Page "Jobs"}}{{template "jobs" .}}{{else if eq .Page "Machines"}}{{template "nodes" .}}{{else if eq .Page "Lease"}}{{template "lease" .}}{{else if eq .Page "Repositories"}}{{template "repos" .}}{{else}}{{template "ledger" .}}{{end}}
+</main></body></html>{{end}}
+{{define "csrf"}}<input type="hidden" name="csrf" value="{{.}}">{{end}}

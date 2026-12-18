@@ -59,6 +59,20 @@ IDs or lease IDs. An AC-only device cannot accept work on battery or
 unknown power. Reject snapshots with mixed leader epochs, duplicate slot,
 lease or command IDs, stale epochs, or slots outside 0–31.
 
+## Remote drain and observations
+
+A complete assignment snapshot can include `drain: true`. The agent persists
+that state independently of local pause, rejects new work and retires idle
+guests. An absent or false flag on the next valid snapshot clears remote
+drain. The server independently rejects reservations on drained devices.
+
+Inventory may include `growth` with aggregate nonnegative `memory_bytes`,
+`disk_bytes` and a `samples` count no larger than the reported VM count.
+These measurements never affect payment. Optional `diagnostic` is one of
+the fixed operation codes listed in the schema. The gateway removes it
+before storing inventory and retains the latest code separately for 15
+minutes. Upgrade both endpoints together before using these optional fields.
+
 ## Single-use launch
 
 A slot with a matching claim and stage `ready` reports guest readiness

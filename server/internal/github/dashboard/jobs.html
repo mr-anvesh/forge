@@ -1,0 +1,45 @@
+{{define "jobs"}}
+<h2>Queue by scale set</h2>
+<section><table><thead><tr><th>Repository</th><th>Architecture</th><th>Queued</th><th>Assigned</th><th>Running</th><th>Live leases</th><th>Wait reason</th></tr></thead>
+<tbody>{{range .Jobs}}<tr><td><a href="https://github.com/{{.Repo}}/actions">{{.Repo}}</a></td><td>Linux {{.Arch}}</td><td>{{.Queued}}</td><td>{{.Assigned}}</td><td>{{.Running}}</td><td>{{.Live}}</td><td class="wrap">{{if .Wait}}<span class="tag warn">{{.Wait}}</span>{{with .Since}}<small>Since {{utc .}}</small>{{end}}{{else}}—{{end}}</td></tr>
+{{else}}<tr><td colspan="7" class="empty">No scale sets yet. <a href="/repositories">Connect a repository</a></td></tr>{{end}}</tbody></table></section>
+<small>Assigned includes running jobs. Live leases include startup and cleanup.</small>
+{{if .Attempts}}<h2>Workflow jobs</h2>
+<section><table><thead><tr><th>Repository</th><th>Job</th><th>Architecture</th><th>Attempt</th><th>GitHub status</th><th>Lease</th></tr></thead>
+<tbody>{{range .Attempts}}<tr><td>{{.Repo}}</td><td class="wrap"><a href="https://github.com/{{.Repo}}/actions/runs/{{.Run}}/job/{{.Job}}">{{.Name}} ↗</a></td><td>{{.Arch}}</td><td>{{.Attempt}}</td><td>{{.State}}</td>
+<td>{{if .Lease}}<a href="/leases/{{.Lease}}">{{short .Lease}}</a>{{else if eq .State "queued"}}Waiting{{else}}Unlinked{{end}}</td></tr>{{end}}</tbody></table></section>{{end}}
+<h2>Recent leases</h2>
+<section><table><thead><tr><th>Lease</th><th>Repository and job</th><th>Machine</th><th>Startup</th><th>Reserved</th><th>State</th><th>Debit</th></tr></thead>
+<tbody>{{range .Runs}}<tr><td><a href="/leases/{{.ID}}"><code>{{short .ID}}</code></a></td><td>{{.Repo}}{{if .Run}}<small><a href="https://github.com/{{.Repo}}/actions/runs/{{.Run}}/job/{{.JobID}}">{{.Job}}</a></small>{{else}}<small>{{.Job}}</small>{{end}}</td><td>{{.Device}}</td><td>{{.Path}}</td><td>{{utc .Reserved}}</td><td>{{.State}}</td><td>{{if .Amount}}{{credits .Amount}}{{else}}—{{end}}</td></tr>
+{{else}}<tr><td class="empty" colspan="7">No reservations yet.</td></tr>{{end}}</tbody></table></section>{{end}}
+
+{{define "lease"}}{{with .Lease}}
+<p><a href="/jobs">Jobs</a> / {{.Repo}} · Linux {{.Arch}} {{if .Run}} · <a href="https://github.com/{{.Repo}}/actions/runs/{{.Run}}/job/{{.JobID}}">{{.Workflow}} / {{.Job}} · attempt {{.Attempt}} ↗</a>{{end}}</p>
+<div class="stats"><div><small>Startup</small><strong>{{.Path}}</strong></div><div><small>Hold</small><strong>{{credits .Hold}}</strong></div><div><small>Final debit</small><strong>{{if .Amount}}{{credits .Amount}}{{else}}Pending{{end}}</strong></div><div><small>Released</small><strong>{{if .Amount}}{{credits (released .Hold .Amount)}}{{else}}—{{end}}</strong></div></div>
+<h2>Price calculation</h2>
+<article><div class="row"><h3>{{.Reason}}</h3><code>{{.Model}} · {{.Version}}</code></div>
+<p>Up to {{.Runtime}} seconds at {{credits .Cap}} credits per minute. History cutoff {{utc .Cutoff}}.</p>
+{{with .Price}}
+<dl><div><dt>Class / mode</dt><dd>{{.Classification}} · {{.Mode}}</dd></div><div><dt>Billable seconds</dt><dd>{{.Seconds}}</dd></div>
+<div><dt>Applied speed</dt><dd>{{ratio .AppliedRate}}×</dd></div><div><dt>Elapsed work</dt><dd>{{ratio .Billable}} FCU</dd></div><div><dt>Workload estimate</dt><dd>{{ratio .Measured}} FCU</dd></div><div><dt>Prior median</dt><dd>{{ratio .Historical}} FCU</dd></div><div><dt>Confidence</dt><dd>{{.Confidence.FloatString 3}}</dd></div><div><dt>Comparable runs</dt><dd>{{.Samples}} across {{.Devices}} machines</dd></div></dl>
+<p>Debit = min(hold, (1 − confidence) × elapsed work + confidence × capped median).</p>
+<details><summary>Exact inputs in microcredits</summary>
+<p>General rate {{.BenchmarkRate}} · Workload rate {{.WorkloadRate}} · Applied rate {{.AppliedRate}} · Elapsed work {{.Billable}} · History {{.Historical}} · Confidence {{.Confidence}} · Ceiling {{.Hold}} · Debit {{.Debit}}</p></details>
+{{else}}<p>{{if .Amount}}The ledger records the final resolution.{{else}}Waiting for a confirmed outcome. Reconciliation deadline {{utc .Deadline}}.{{end}}</p>{{end}}
+{{if .Trace}}<p>Trace {{.Trace}} · {{.Variant}} · {{.Inputs}}</p>{{end}}</article>
+<h2>Placement</h2><article><h3>{{.Device}} · slot {{.Slot}} · generation {{.Generation}}</h3>
+<p>{{.Template}} · {{.Driver}} · VM <code>{{.VM}}</code></p>
+{{with .Placement}}<p>Dominant share {{percent .Share}} · weighted score {{percent .Score}}. {{if .LastUsed.IsZero}}First assignment.{{else}}Last assigned {{.LastUsed.UTC.Format "02 Jan 2006 15:04:05"}}.{{end}} Equal scores favor the least recently used device, then device ID and slot.</p>
+<dl>{{with .Signals}}<div><dt>Reliability · 35%</dt><dd>{{percent .Reliability}}</dd></div><div><dt>Resource fit · 25%</dt><dd>{{percent .Fit}}</dd></div><div><dt>Readiness · 20%</dt><dd>{{percent .Locality}}</dd></div><div><dt>Network · 10%</dt><dd>{{percent .Network}}</dd></div><div><dt>Fairness · 10%</dt><dd>{{percent .Fairness}}</dd></div>{{end}}</dl>{{else}}<p>No ranked placement recorded.</p>{{end}}
+<small>Command <code>{{.Command}}</code> · Runner <code>{{.Runner}}</code> {{if .RunnerID}}#{{.RunnerID}}{{end}}</small></article>
+<h2>Timeline</h2><article><dl><div><dt>Reserved</dt><dd>{{utc .Reserved}}</dd></div><div><dt>Offered</dt><dd>{{utc .Offered}}</dd></div><div><dt>Claimed</dt><dd>{{utc .Claimed}}</dd></div><div><dt>JIT delivered</dt><dd>{{utc .Registered}}</dd></div><div><dt>Job started</dt><dd>{{utc .Started}}</dd></div><div><dt>Job finished</dt><dd>{{utc .Finished}}</dd></div><div><dt>VM removed</dt><dd>{{utc .Removed}}</dd></div><div><dt>Runner retired</dt><dd>{{utc .Retired}}</dd></div><div><dt>Resolved</dt><dd>{{utc .Resolved}}</dd></div></dl></article>
+{{if and (eq .Reason "success") .Job .Workflow .SHA}}
+<details><summary>Record a reference trace for future runs</summary><p>Use measured reference work for this exact workflow, commit and expanded job name. Record a new trace whenever inputs or cache behavior change. Leave ambiguous matrix jobs unclassified.</p>
+<code>{{.SHA}}</code>
+<form method="post" action="/leases/{{.ID}}/trace">{{template "csrf" $.CSRF}}
+<label>Matrix variant<input name="variant" required maxlength="100" placeholder="e.g. node-22"></label>
+<label>Input and cache version<input name="inputs" maxlength="100" required></label><label>Component<select name="component"><option>general</option><option>compile</option><option>javascript</option><option>compression</option><option>memory</option><option>disk</option><option>crypto</option></select></label>
+<label>Component time (%)<input type="number" name="fraction" min="0" max="100" required></label>
+<label>Reference seconds<input type="number" name="seconds" min="1" max="86400" required></label>
+<button>Save trace</button></form></details>{{end}}
+{{end}}{{end}}

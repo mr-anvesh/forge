@@ -95,6 +95,8 @@ pub struct Pool {
     generations: BTreeMap<i32, i32>,
     leader: i32,
     pub paused: bool,
+    #[serde(default)]
+    pub draining: bool,
 }
 
 #[derive(Debug, Serialize, Default)]
@@ -129,6 +131,7 @@ impl Policy<'_> {
             && self.capacity > 0
             && self.power_ok()
             && !pool.paused
+            && !pool.draining
             && !self.stop
             && pool.slots.len() <= self.capacity as usize
             && !pool.slots.values().any(|vm| vm.stage == Stage::Quarantined)
@@ -427,7 +430,7 @@ impl Pool {
 
     // Always evaluate deadlines and drain policy, even during a slow boot.
     pub fn maintain(&mut self, p: &Policy<'_>, now: i64) {
-        let drain = self.paused || !p.power_ok() || p.stop;
+        let drain = self.paused || self.draining || !p.power_ok() || p.stop;
         let mut remaining = p.capacity.saturating_sub(self.counts(p.capacity).claimed);
         remaining = remaining.min(p.warm);
         for vm in self.slots.values_mut() {

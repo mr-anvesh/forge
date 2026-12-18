@@ -504,19 +504,24 @@ lease or automatic replay of an execution is allowed.
 
 ### H · Hybrid pricing, dashboard and observability
 
-- [ ] Compute workload-adjusted speed from versioned reference traces.
+**Implemented and tested offline.** See [pricing and replay](docs/credits.md#hybrid-pricing)
+and the [operator guide](docs/operations.md). Synthetic reference work
+exercises the validation thresholds. Live reference comparisons, GitHub
+authorization and Multipass measurements still need qualification.
+
+- [x] Compute workload-adjusted speed from versioned reference traces.
   Fall back to the general benchmark when the workload is unknown. Keep
   estimates in shadow mode until compared with actual reference work.
-- [ ] Match prior runs by repository, workflow revision, job, matrix
+- [x] Match prior runs by repository, workflow revision, job, matrix
   variant and compatible environment. Exclude the current attempt,
   partial work and materially different inputs. Use the median measured
   FCU value before historical adjustments. Store confidence, sample size,
   classification, cutoff and model version so replay reproduces the price.
-- [ ] Use the [pricing rule](PROJECT.md#pricing-rule). Start with zero
+- [x] Use the [pricing rule](PROJECT.md#pricing-rule). Start with zero
   history confidence for insufficient or incomparable data. Set confidence
   to zero for early failures, timeouts and cancellations. For missing
   outcomes, reconcile until a configured deadline, then release the hold.
-- [ ] Expose the following proposed UI and API contracts. Use GitHub
+- [x] Expose the following proposed UI and API contracts. Use GitHub
   sign-in for people, installation-scoped authorization for repositories,
   and device tokens for agent-only endpoints. Audit changes to budgets,
   grants, membership, drains and revocation.
@@ -529,12 +534,12 @@ lease or automatic replay of an execution is allowed.
 | Queue and runs | `GET /jobs`, `GET /leases/{id}` | Show demand versus actual assignments, blocked reason, timing, placement explanation and GitHub links. |
 | Credits | `GET /accounts/{id}/ledger`, `POST /accounts/{id}/grants` | Show held, available, earned and spent amounts, calculation inputs, release reason and corrections. |
 
-- [ ] Export metrics for queue age, warm hits, on-demand starts, refill
+- [x] Export metrics for queue age, warm hits, on-demand starts, refill
   latency, VM disk/memory growth, interruption rate, orphan count, credit
   settlement lag and ledger balance. Keep high-cardinality IDs in traces
   and structured logs. Link by lease, command and runner ID. Keep workflow
   logs in GitHub and collect only redacted, short-lived runner diagnostics.
-- [ ] Add operator instructions for a stalled queue, unavailable Multipass,
+- [x] Add operator instructions for a stalled queue, unavailable Multipass,
   a stuck registration, an unlinked job, a disputed charge, image rollback,
   and PostgreSQL backup and restore.
 

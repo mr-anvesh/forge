@@ -365,3 +365,22 @@ fn network_launch_targets_only_the_selected_claim() {
     assert_eq!(pool.slots[&1].stage, Stage::Running);
     assert!(pool.begin_launch(&p, &b, "cmd-b", "second", NOW).is_none());
 }
+
+#[test]
+fn remote_drain_preserves_busy_guest_and_local_pause() {
+    let mut pool = Pool::default();
+    let p = policy();
+    prepare(&mut pool, &p, "first");
+    pool.claim(&p, &offer(0, "a"), 1, NOW, never).unwrap();
+    let check = pool.next(&p, never).unwrap();
+    pool.complete(&check, true);
+    prepare(&mut pool, &p, "second");
+    pool.draining = true;
+    pool.maintain(&p, NOW);
+    assert!(!p.enabled(&pool));
+    assert_eq!(pool.slots[&0].stage, Stage::Ready);
+    assert_eq!(pool.slots[&1].stage, Stage::Retiring);
+    pool.paused = true;
+    pool.draining = false;
+    assert!(!p.enabled(&pool));
+}

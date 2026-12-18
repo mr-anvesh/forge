@@ -214,7 +214,7 @@ func resolve(ctx context.Context, db beginner, lease uuid.UUID, kind string, job
 		if err != nil {
 			return err
 		}
-		charge, err := terms.Charge(start, finish)
+		charge, err := price(ctx, tx, lease, *job, terms, start, finish, conclusion)
 		if err != nil {
 			return err
 		}

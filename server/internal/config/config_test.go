@@ -112,3 +112,18 @@ func TestNetworkRequiresExplicitScope(t *testing.T) {
 		t.Fatal("pilot and network enabled together")
 	}
 }
+
+func TestMetricsSecret(t *testing.T) {
+	values := map[string]string{"FORGE_DATABASE_URL": "local", "FORGE_AGENT_TOKEN": "local-simulator-test-token", "FORGE_OPERATOR_TOKEN": "local-test-operator-credential"}
+	env := func(k string) string { return values[k] }
+	for _, bad := range []string{"short", values["FORGE_AGENT_TOKEN"], values["FORGE_OPERATOR_TOKEN"]} {
+		values["FORGE_METRICS_TOKEN"] = bad
+		if _, err := Load(env, false); err == nil {
+			t.Fatal("unsafe metrics token")
+		}
+	}
+	values["FORGE_METRICS_TOKEN"] = "dedicated-test-scrape-credential"
+	if _, err := Load(env, false); err != nil {
+		t.Fatal(err)
+	}
+}

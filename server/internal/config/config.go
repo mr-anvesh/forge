@@ -13,7 +13,7 @@ import (
 type Config struct {
 	Addr, DatabaseURL, Token, DeviceID, Cert, Key string
 	GitHub                                        *GitHub
-	OperatorToken                                 string
+	OperatorToken, MetricsToken                   string
 }
 
 func Load(env func(string) string, migrateOnly bool) (Config, error) {
@@ -25,6 +25,7 @@ func Load(env func(string) string, migrateOnly bool) (Config, error) {
 		Cert:          env("FORGE_TLS_CERT"),
 		Key:           env("FORGE_TLS_KEY"),
 		OperatorToken: env("FORGE_OPERATOR_TOKEN"),
+		MetricsToken:  env("FORGE_METRICS_TOKEN"),
 	}
 	if c.DatabaseURL == "" {
 		return Config{}, errors.New("set FORGE_DATABASE_URL")
@@ -43,6 +44,9 @@ func Load(env func(string) string, migrateOnly bool) (Config, error) {
 	}
 	if c.OperatorToken != "" && (len(c.OperatorToken) < 24 || c.OperatorToken == c.Token || strings.ContainsAny(c.OperatorToken, " \t\r\n")) {
 		return Config{}, errors.New("FORGE_OPERATOR_TOKEN must be distinct from the simulator token and at least 24 characters without whitespace")
+	}
+	if t := c.MetricsToken; t != "" && (len(t) < 24 || strings.ContainsAny(t, " \t\r\n") || t == c.OperatorToken || t == c.Token) {
+		return Config{}, errors.New("FORGE_METRICS_TOKEN requires a separate secret of at least 24 characters without whitespace")
 	}
 	if len(c.Token) < 16 || strings.ContainsAny(c.Token, " \t\r\n") {
 		return Config{}, errors.New("set FORGE_AGENT_TOKEN to at least 16 characters without whitespace")

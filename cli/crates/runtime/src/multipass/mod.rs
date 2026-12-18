@@ -189,6 +189,15 @@ impl<C: Executable> Runtime<C> {
     pub fn inventory(&mut self) -> Result<BTreeMap<String, String>> {
         inventory(&mut self.cmd)
     }
+    // Only sample a journal-owned instance. No raw daemon output leaves
+    // this worker and an unavailable sample must never fail a job.
+    pub fn usage(&mut self, name: &str) -> Option<(u64, u64)> {
+        let bytes = self
+            .cmd
+            .invoke(&["info", name, "--format", "json"], Duration::from_secs(3))
+            .ok()?;
+        usage_bytes(&bytes, name)
+    }
     pub fn clone_guest(&mut self, name: &str) -> Result<()> {
         stopped(&mut self.cmd, &self.template)?;
         if self.inventory()?.contains_key(name) {
@@ -214,4 +223,19 @@ impl<C: Executable> Runtime<C> {
         }
         qualification::remove(&mut self.cmd, name)
     }
+}
+
+fn usage_bytes(bytes: &[u8], name: &str) -> Option<(u64, u64)> {
+    let info: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let vm = info.get("info")?.get(name)?;
+    let value = |v: &serde_json::Value| v.as_u64().or_else(|| v.as_str()?.parse::<u64>().ok());
+    let memory = value(&vm["memory"]["used"])?;
+    let disks = vm["disks"].as_object()?;
+    if disks.is_empty() {
+        return None;
+    }
+    let disk = disks
+        .values()
+        .try_fold(0u64, |sum, item| sum.checked_add(value(&item["used"])?))?;
+    Some((memory, disk))
 }

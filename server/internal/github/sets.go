@@ -153,12 +153,15 @@ func (a *App) enable(ctx context.Context, userToken string, r Repository, arch s
 	}
 	// Remote creation is never compensated by deleting a possibly shared set.
 	err = pgx.BeginFunc(ctx, a.db, func(tx pgx.Tx) error {
+		if err := a.actor(ctx, tx); err != nil {
+			return err
+		}
 		var user, account int64
 		err := tx.QueryRow(ctx, `INSERT INTO users(github_id) VALUES($1) ON CONFLICT(github_id) DO UPDATE SET github_id=excluded.github_id RETURNING id`, a.cfg.OperatorID).Scan(&user)
 		if err != nil {
 			return err
 		}
-		err = tx.QueryRow(ctx, `SELECT account_id FROM memberships WHERE user_id=$1 AND role='admin' ORDER BY account_id LIMIT 1`, user).Scan(&account)
+		err = tx.QueryRow(ctx, `SELECT account_id FROM memberships WHERE user_id=$1 AND role='admin' ORDER BY (account_id=(SELECT account_id FROM repositories WHERE github_id=$2)) DESC,account_id LIMIT 1`, user, r.ID).Scan(&account)
 		if errors.Is(err, pgx.ErrNoRows) {
 			if err = tx.QueryRow(ctx, "INSERT INTO accounts(name) VALUES('Personal') RETURNING id").Scan(&account); err != nil {
 				return err

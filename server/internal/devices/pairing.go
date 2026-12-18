@@ -10,6 +10,7 @@ import (
 	"errors"
 	"html/template"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -159,14 +160,14 @@ func (r *Registry) manage(w http.ResponseWriter, req *http.Request) {
 	var message string
 	switch req.PostForm.Get("action") {
 	case "approve":
-		err = r.DB.QueryRow(req.Context(), `WITH approved AS (
+		err = r.DB.QueryRow(req.Context(), `WITH actor AS (SELECT set_config('forge.actor','pairing-operator',true)), approved AS (
    DELETE FROM device_pairings WHERE user_code=$1 AND expires_at>now()
    RETURNING device_id,display_name,token_hash)
    INSERT INTO devices(id,display_name,token_hash)
-   SELECT device_id,display_name,token_hash FROM approved RETURNING id`, input).Scan(&id)
+   SELECT device_id,display_name,token_hash FROM approved,actor RETURNING id`, input).Scan(&id)
 		message = "Approved "
 	case "revoke":
-		err = r.DB.QueryRow(req.Context(), `UPDATE devices SET revoked_at=now() WHERE id=$1
+		err = r.DB.QueryRow(req.Context(), `UPDATE devices SET revoked_at=now() FROM (SELECT set_config('forge.actor','pairing-operator',true)) actor WHERE id=$1
      AND token_hash IS NOT NULL AND revoked_at IS NULL RETURNING id`, input).Scan(&id)
 		message = "Revoked "
 	default:
@@ -185,7 +186,13 @@ func (r *Registry) manage(w http.ResponseWriter, req *http.Request) {
 }
 
 type inventory struct {
+	Diagnostic string `json:"diagnostic,omitempty"`
 	protocol.Welcome
+	Growth *struct {
+		Memory  *uint64 `json:"memory_bytes"`
+		Disk    *uint64 `json:"disk_bytes"`
+		Samples int     `json:"samples"`
+	} `json:"growth,omitempty"`
 	Runner    bool   `json:"runner,omitempty"`
 	Template  string `json:"template"`
 	Driver    string `json:"driver"`
@@ -220,6 +227,14 @@ func validateInventory(buf []byte, id string, epoch int32) error {
 		inv.DeviceID != id || inv.SessionEpoch != epoch || !protocol.ValidID(inv.Template) || !protocol.ValidID(inv.Driver) ||
 		inv.Accepting == nil || inv.Slots == nil || len(inv.Slots) > 32 || inv.Limits.Max == 0 || inv.Limits.CPU == 0 ||
 		inv.Limits.Memory == 0 || inv.Limits.Disk == 0 || inv.Limits.Warm == nil || inv.Limits.ACOnly == nil {
+		return protocol.ErrInvalid
+	}
+	if g := inv.Growth; g != nil && (g.Memory == nil || g.Disk == nil || *g.Memory > 1<<52 || *g.Disk > 1<<52 || g.Samples < 1 || g.Samples > len(inv.Slots)) {
+		return protocol.ErrInvalid
+	}
+	switch inv.Diagnostic {
+	case "", "inventory", "clone", "boot", "health_check", "cleanup", "runner_probe", "runner_launch":
+	default:
 		return protocol.ErrInvalid
 	}
 	switch inv.Power {
@@ -270,11 +285,17 @@ func (r *Registry) sync(ctx context.Context, id string, epoch int32, buf []byte,
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	var raw []byte
+	var draining bool
 	err := r.DB.QueryRow(ctx, `
- UPDATE device_sessions s SET inventory=$3::jsonb,round_trip_ms=$4,inventory_revision=s.inventory_revision+1,
+ WITH changed AS (
+ UPDATE device_sessions s SET inventory=$3::jsonb-'diagnostic',round_trip_ms=$4,inventory_revision=s.inventory_revision+1,
     inventory_seq=s.last_seq::bigint+1 FROM devices d
  WHERE d.id=$1 AND d.session_epoch=$2 AND d.revoked_at IS NULL AND s.device_id=d.id AND s.session_epoch=$2
- RETURNING (SELECT coalesce(jsonb_agg(offer ORDER BY slot),'[]') FROM device_assignments WHERE device_id=$1)`, id, epoch, buf, roundTrip).Scan(&raw)
+ RETURNING d.draining), diagnostic AS (
+ INSERT INTO runner_diagnostics(device_id,code) SELECT $1,$3::jsonb->>'diagnostic' FROM changed
+ WHERE coalesce($3::jsonb->>'diagnostic','')<>''
+ ON CONFLICT(device_id) DO UPDATE SET code=excluded.code,recorded_at=now())
+ SELECT (SELECT coalesce(jsonb_agg(offer ORDER BY slot),'[]') FROM device_assignments WHERE device_id=$1),draining FROM changed`, id, epoch, buf, roundTrip).Scan(&raw, &draining)
 	if err != nil {
 		return nil, err
 	}
@@ -320,10 +341,30 @@ func (r *Registry) sync(ctx context.Context, id string, epoch int32, buf []byte,
 			snapshot["launch"] = launch
 		}
 	}
+	if draining {
+		snapshot["drain"] = true
+	}
 	snapshot["offers"] = offers
 	reply, err := json.Marshal(snapshot)
 	if err != nil || len(reply)+1 > protocol.MaxBytes {
 		return nil, protocol.ErrInvalid
 	}
 	return json.RawMessage(reply), nil
+}
+
+// ExpireDiagnostics bounds retention even if an agent never reconnects.
+func (r *Registry) ExpireDiagnostics(ctx context.Context) error {
+	tick := time.NewTicker(time.Minute)
+	defer tick.Stop()
+	for {
+		_, err := r.DB.Exec(ctx, "DELETE FROM runner_diagnostics WHERE recorded_at<=now()-interval '15 minutes'")
+		if err != nil && ctx.Err() == nil {
+			slog.Warn("diagnostic retention cleanup deferred")
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-tick.C:
+		}
+	}
 }

@@ -1,0 +1,49 @@
+{{define "repos"}}
+<h2>GitHub installations</h2>
+<article><p>Enable a repository label using its installation. Forge requires Administration read and write, Actions read and Metadata read. Execution also requires server approval and funding.</p>
+{{range .Choices}}<form method="post" action="/repositories/{{.ID}}/settings">{{template "csrf" $.CSRF}}
+<label>{{.Name}} · installation {{.Installation}}<select name="arch"><option value="arm64">Linux ARM64</option><option value="x64">Linux x64</option></select></label>
+<button name="action" value="enable">Enable label</button></form>{{else}}No eligible installations. <a href="/github/">Review setup</a>{{end}}</article>
+<h2>Funding and limits</h2>
+{{range .Repos}}{{$repo:=.}}<article><div class="row"><h3>{{.Name}}</h3><span class="tag ok">Maximum hold {{credits .Hold}} credits</span></div>
+{{if .Paused}}<p>Access paused. Revalidate the installation above.</p>{{else}}
+<form action="/repositories/{{.ID}}/settings" method="post">{{template "csrf" $.CSRF}}
+{{if .Pilot}}<p>Single-slot pilot · funding account #{{.Account}} · concurrency 1</p>
+<input type="hidden" name="account" value="{{.Account}}"><input type="hidden" name="concurrency" value="1">
+{{else}}<label>Funding account<select name="account">{{range $.Accounts}}<option value="{{.ID}}" {{if eq .ID $repo.Account}}selected{{end}}>{{.Name}} #{{.ID}}</option>{{end}}</select></label>
+<label>Concurrent jobs<input name="concurrency" type="number" min="1" max="32" value="{{.Limit}}" required></label>{{end}}
+<label>Budget (credits)<input name="budget" type="number" min="0" max="1000000000" value="{{.Budget}}" required></label>
+<label>Runtime (seconds)<input name="runtime" type="number" min="1" max="86400" value="{{.Runtime}}" required></label>
+<label>µcredits per minute<input name="cap" type="number" min="1" max="1000000000" value="{{.Cap}}" required></label>
+<label>Reconcile (seconds)<input name="reconciliation" type="number" min="60" max="604800" value="{{.Reconcile}}" required></label>
+<button>Save settings</button></form><p>One credit equals 1,000,000 µcredits. Budget is cumulative across both labels.</p>{{end}}
+{{range split .Architectures}}<pre>jobs:
+  build:
+    runs-on: forge-linux-{{.}}
+    steps:
+      - run: uname -m</pre>{{end}}</article>
+{{else}}<p>Enable a label to configure repository funding.</p>{{end}}
+{{template "accounts" .}}{{end}}
+
+{{define "nodes"}}<p><a href="/devices">Approve a pairing code</a> · <a href="/github/">Approve a benchmark</a></p>
+{{range .Nodes}}<article><div class="row"><h3>{{.Name}}</h3><span class="tag {{if eq .State "Online"}}ok{{else}}warn{{end}}">{{.State}}</span></div>
+<small><code>{{.ID}}</code> · session {{.Epoch}} · last heartbeat {{utc .Seen}}</small>
+<dl><div><dt>Runtime</dt><dd>{{.Driver}} · {{.Arch}}</dd></div><div><dt>Template</dt><dd>{{.Template}}</dd></div><div><dt>Benchmark expiry</dt><dd>{{utc .Valid}}</dd></div><div><dt>Limits</dt><dd>{{.CPU}} CPUs · {{.Memory}} MiB · {{.Disk}} GiB</dd></div><div><dt>Power</dt><dd>{{.Power}}</dd></div></dl>
+<p>{{.Capacity}} slots · {{.Ready}} ready of {{.Warm}} warm target · {{.Preparing}} preparing · {{.Claimed}} claimed · {{.Retiring}} retiring</p>
+{{if .Diagnostic}}<p class="tag warn">Recent failure · {{.Diagnostic}}</p>{{end}}
+{{if .Quarantine}}<p class="tag warn">{{.Quarantine}} quarantined. Inspect local cleanup before reuse.</p>{{end}}
+{{range .Work}}<a href="/leases/{{.}}">Lease {{short .}}</a> {{end}}
+{{if not .Revoked}}<div class="row"><form action="/nodes/{{.ID}}/drain" method="post">{{template "csrf" $.CSRF}}
+{{if .Draining}}<button name="action" value="resume">Resume</button>{{else}}<button>Drain machine</button>{{end}}</form>
+<details><summary>Revoke access</summary><form method="post" action="/nodes/{{.ID}}/revoke">{{template "csrf" $.CSRF}}<label>Enter device ID to confirm<input name="confirm" required autocomplete="off"></label><button class="bad">Revoke device</button></form></details></div>{{end}}</article>
+{{else}}<p>No enrolled machines.</p>{{end}}{{end}}
+
+{{define "accounts"}}<h2>Accounts</h2><div class="row">{{range .Accounts}}<a href="/accounts/{{.ID}}/ledger">{{.Name}} #{{.ID}} · {{credits .Available}} available</a>{{end}}</div>{{end}}
+{{define "ledger"}}{{with .Account}}
+<p>{{.Name}} · account #{{.ID}}</p><div class="stats"><div><small>Available</small><strong>{{credits .Available}}</strong></div><div><small>Held</small><strong>{{credits .Held}}</strong></div><div><small>Pending earnings</small><strong>{{credits .Pending}}</strong></div><div><small>Earned</small><strong>{{credits .Earned}}</strong></div><div><small>Spent</small><strong>{{credits .Spent}}</strong></div></div>
+<details><summary>Grant credits</summary><form method="post" action="/accounts/{{.ID}}/grants">{{template "csrf" $.CSRF}}<input type="hidden" name="operation" value="{{$.Operation}}"><label>Whole credits<input type="number" name="credits" min="1" max="1000000" required></label><label>Audit reason<input name="reason" required maxlength="200"></label><button>Grant credits</button></form></details>{{end}}
+<h2>Recent activity</h2><section><table><thead><tr><th>Time</th><th>Transaction</th><th>Lease</th><th>Account flow</th><th>Amount</th><th>Held</th><th>Released</th><th>Reason</th></tr></thead>
+<tbody>{{range .Entries}}<tr><td>{{utc .Created}}</td><td>{{.Kind}}<small title="{{.ID}}">{{short .ID}}</small>{{if .Reverses}}<small>Reverses {{short .Reverses}}</small>{{end}}</td>
+<td>{{if .Lease}}<a href="/leases/{{.Lease}}">{{short .Lease}}</a>{{else}}—{{end}}</td>
+<td>#{{.Debit}} → #{{.Credit}}</td><td>{{credits .Amount}}</td><td>{{credits .Held}}</td><td>{{credits .Released}}</td><td class="wrap">{{.Reason}}</td></tr>{{else}}<tr><td colspan="8" class="empty">No transactions yet.</td></tr>{{end}}</tbody></table></section>
+{{template "accounts" .}}{{end}}
